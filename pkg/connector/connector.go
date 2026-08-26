@@ -50,7 +50,7 @@ func (xc *XboxConnector) GetName() bridgev2.BridgeName {
 	return bridgev2.BridgeName{
 		DisplayName:          "Xbox",
 		NetworkURL:           "https://www.xbox.com",
-		NetworkIcon:          "mxc://d.graysons.network/xbox-network-icon",
+		NetworkIcon:          "",
 		NetworkID:            "xbox",
 		BeeperBridgeType:     "github.com/312-dev/matrix-xbox-bridge",
 		DefaultPort:          29339,
