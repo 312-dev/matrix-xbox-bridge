@@ -44,6 +44,7 @@ type Config struct {
 	DisplaynameTemplate  string      `yaml:"displayname_template"`
 	SyncIntervalSeconds  int         `yaml:"sync_interval_seconds"`
 	BackfillLimit        int         `yaml:"backfill_limit"`
+	MaxChatAgeDays       int         `yaml:"max_chat_age_days"`
 	SendsPerMinute       int         `yaml:"sends_per_minute"`
 	BridgeSystemMessages bool        `yaml:"bridge_system_messages"`
 
@@ -98,6 +99,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Str, "displayname_template")
 	helper.Copy(up.Int, "sync_interval_seconds")
 	helper.Copy(up.Int, "backfill_limit")
+	helper.Copy(up.Int, "max_chat_age_days")
 	helper.Copy(up.Int, "sends_per_minute")
 	helper.Copy(up.Bool, "bridge_system_messages")
 }

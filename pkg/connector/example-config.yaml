@@ -23,6 +23,10 @@ displayname_template: '{{ if .Suffix }}{{ .ModernGamertag }}#{{ .Suffix }}{{ els
 sync_interval_seconds: 300
 # Messages to fetch per conversation when a room is first created.
 backfill_limit: 50
+# Do not create rooms for conversations whose last message is older than this
+# many days. Rooms that already exist keep syncing, and a new message in an
+# old conversation creates its room as usual. 0 bridges everything.
+max_chat_age_days: 0
 # Cap on outbound messages. Messages beyond this rate wait in the bridge
 # rather than being dropped.
 sends_per_minute: 30

@@ -34,7 +34,7 @@ var m = mxmain.BridgeMain{
 	Name:        "matrix-xbox-bridge",
 	Description: "A Matrix-Xbox Live messaging puppeting bridge",
 	URL:         "https://github.com/312-dev/matrix-xbox-bridge",
-	Version:     "0.1.0",
+	Version:     "0.2.0",
 	Connector:   c,
 }
 

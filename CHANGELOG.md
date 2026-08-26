@@ -8,5 +8,7 @@ First tagged release with binaries and a `ghcr.io` image.
 * Shared game clips and screenshots arrive as video or image while Xbox still
   hosts them, and as a short note once it does not.
 * Backfill is sorted by timestamp, so history lands in order on plain Synapse.
+* `max_chat_age_days` leaves conversations idle for longer than that without
+  a room.
 * Login via an Azure app (auth code) or, when enabled, the first-party
   device-code flow.

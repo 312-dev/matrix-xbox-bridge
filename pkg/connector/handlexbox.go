@@ -71,11 +71,15 @@ func (xc *XboxClient) syncInbox(ctx context.Context) {
 		if conv.LastMessage != nil {
 			lastTS = conv.LastMessage.Timestamp.Time
 		}
+		createPortal := true
+		if maxAge := xc.Main.Config.MaxChatAgeDays; maxAge > 0 && !lastTS.IsZero() {
+			createPortal = time.Since(lastTS) < time.Duration(maxAge)*24*time.Hour
+		}
 		xc.UserLogin.QueueRemoteEvent(&simplevent.ChatResync{
 			EventMeta: simplevent.EventMeta{
 				Type:         bridgev2.RemoteEventChatResync,
 				PortalKey:    xc.makePortalKey(conv.ConversationID),
-				CreatePortal: true,
+				CreatePortal: createPortal,
 				LogContext: func(c zerolog.Context) zerolog.Context {
 					return c.Str("conversation_id", conv.ConversationID).Str("conversation_type", conv.Type)
 				},
