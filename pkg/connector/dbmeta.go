@@ -20,6 +20,19 @@ import (
 	"github.com/312-dev/matrix-xbox-bridge/pkg/xbl"
 )
 
+// horizonChannel is the group/channel pair the horizon endpoint needs for
+// group conversations, or nil for 1:1.
+func (m *PortalMetadata) horizonChannel() *xbl.HorizonChannel {
+	if m.Type != xbl.ConversationGroup || m.GroupID == "" {
+		return nil
+	}
+	ch := m.ChannelID
+	if ch == "" {
+		ch = "0"
+	}
+	return &xbl.HorizonChannel{GroupID: m.GroupID, ChannelID: ch}
+}
+
 // UserLoginMetadata holds the whole token chain. It is the only place
 // credentials live; the bridge database must be treated accordingly.
 type UserLoginMetadata struct {

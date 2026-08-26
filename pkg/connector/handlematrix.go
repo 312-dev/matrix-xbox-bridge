@@ -172,7 +172,7 @@ func (xc *XboxClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2
 	if convType == "" {
 		convType = xbl.ConversationOneToOne
 	}
-	if err := xc.Client.MarkRead(ctx, convType, string(msg.Portal.ID), messageID); err != nil {
+	if err := xc.Client.MarkRead(ctx, convType, string(msg.Portal.ID), messageID, meta.horizonChannel()); err != nil {
 		return err
 	}
 	meta.ReadHorizon = messageID
@@ -208,5 +208,5 @@ func (xc *XboxClient) HandleMatrixDeleteChat(ctx context.Context, msg *bridgev2.
 	if horizon == "" {
 		return nil
 	}
-	return xc.Client.DeleteConversation(ctx, convType, string(msg.Portal.ID), horizon)
+	return xc.Client.DeleteConversation(ctx, convType, string(msg.Portal.ID), horizon, meta.horizonChannel())
 }

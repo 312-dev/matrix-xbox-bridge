@@ -369,16 +369,22 @@ func (c *Client) SetHorizons(ctx context.Context, updates []HorizonUpdate) error
 		map[string]any{"conversations": updates}, nil)
 }
 
-func (c *Client) MarkRead(ctx context.Context, convType, convID, upToMessageID string) error {
-	return c.SetHorizons(ctx, []HorizonUpdate{{
-		ConversationID: convID, ConversationType: convType, HorizonType: "Read", Horizon: upToMessageID,
-	}})
+// horizonUpdate builds one entry; channel is the group/channel pair for Group
+// conversations and nil for 1:1.
+func horizonUpdate(convType, convID, horizonType, upToMessageID string, channel *HorizonChannel) HorizonUpdate {
+	u := HorizonUpdate{ConversationID: convID, ConversationType: convType, HorizonType: horizonType, Horizon: upToMessageID}
+	if convType == ConversationGroup {
+		u.Channel = channel
+	}
+	return u
 }
 
-func (c *Client) DeleteConversation(ctx context.Context, convType, convID, upToMessageID string) error {
-	return c.SetHorizons(ctx, []HorizonUpdate{{
-		ConversationID: convID, ConversationType: convType, HorizonType: "Delete", Horizon: upToMessageID,
-	}})
+func (c *Client) MarkRead(ctx context.Context, convType, convID, upToMessageID string, channel *HorizonChannel) error {
+	return c.SetHorizons(ctx, []HorizonUpdate{horizonUpdate(convType, convID, "Read", upToMessageID, channel)})
+}
+
+func (c *Client) DeleteConversation(ctx context.Context, convType, convID, upToMessageID string, channel *HorizonChannel) error {
+	return c.SetHorizons(ctx, []HorizonUpdate{horizonUpdate(convType, convID, "Delete", upToMessageID, channel)})
 }
 
 func (c *Client) DeleteMessage(ctx context.Context, convID, messageID string) error {

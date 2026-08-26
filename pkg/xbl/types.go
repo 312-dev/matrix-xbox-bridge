@@ -225,6 +225,13 @@ type HorizonUpdate struct {
 	ConversationType string `json:"conversationType"`
 	HorizonType      string `json:"horizonType"` // Read or Delete
 	Horizon          string `json:"horizon"`
+	// Required for Group conversations; the service answers 500 without it.
+	Channel *HorizonChannel `json:"channel,omitempty"`
+}
+
+type HorizonChannel struct {
+	GroupID   string `json:"groupId"`
+	ChannelID string `json:"channelId"`
 }
 
 // Profile is the subset of profile.xboxlive.com settings the bridge renders.
