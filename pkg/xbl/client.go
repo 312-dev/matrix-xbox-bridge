@@ -28,6 +28,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -66,9 +67,26 @@ type Client struct {
 	// Shared with the chat websocket; the service expects it to increase.
 	seq atomic.Int64
 	// Outbound sends are throttled so a runaway Matrix room can never turn
-	// the bridge into a spam source. Reads are not limited.
+	// the bridge into a spam source.
 	sendLimiter *rate.Limiter
+	// profile.xboxlive.com allows 10 requests per 15 seconds per user, and a
+	// first sync of a busy inbox asks about every participant at once, so
+	// lookups are cached and paced under that ceiling.
+	profileLimiter *rate.Limiter
+	profileMu      sync.Mutex
+	profileCache   map[string]cachedProfile
 }
+
+type cachedProfile struct {
+	profile *Profile
+	expires time.Time
+}
+
+const (
+	profileCacheTTL   = 6 * time.Hour
+	profileRateWindow = 15 * time.Second
+	profileRateBurst  = 10
+)
 
 func NewClient(httpClient *http.Client, auth *Authenticator, sendsPerMinute int) *Client {
 	if httpClient == nil {
@@ -81,6 +99,9 @@ func NewClient(httpClient *http.Client, auth *Authenticator, sendsPerMinute int)
 		Auth:        auth,
 		http:        httpClient,
 		sendLimiter: rate.NewLimiter(rate.Every(time.Minute/time.Duration(sendsPerMinute)), 3),
+		// Keep one request in hand below the documented ceiling.
+		profileLimiter: rate.NewLimiter(rate.Every(profileRateWindow/(profileRateBurst-1)), profileRateBurst-1),
+		profileCache:   make(map[string]cachedProfile),
 	}
 }
 
@@ -135,10 +156,20 @@ func (c *Client) request(ctx context.Context, method, endpoint, contract string,
 		return res.StatusCode, nil
 	}
 	status, err := do()
-	if status == http.StatusUnauthorized {
+	switch status {
+	case http.StatusUnauthorized:
 		// The XSTS token can be revoked before NotAfter (password change,
 		// sign-out everywhere). One re-mint, then give up.
 		c.Auth.ForceRefresh()
+		_, err = do()
+	case http.StatusTooManyRequests:
+		// The limiter should make this rare; when it does happen the
+		// service wants the whole window to pass before it resets.
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(profileRateWindow):
+		}
 		_, err = do()
 	}
 	return err
@@ -390,21 +421,44 @@ func (r *profileResponse) profiles() map[string]*Profile {
 	return out
 }
 
-// GetProfiles looks up many xuids at once. Missing xuids are simply absent
+// GetProfiles looks up many xuids at once, serving what it can from the
+// cache and fetching the rest in one batch. Missing xuids are simply absent
 // from the result (privacy settings or deleted accounts).
 func (c *Client) GetProfiles(ctx context.Context, xuids []string) (map[string]*Profile, error) {
-	if len(xuids) == 0 {
-		return map[string]*Profile{}, nil
+	out := make(map[string]*Profile, len(xuids))
+	var missing []string
+	now := time.Now()
+	c.profileMu.Lock()
+	for _, x := range xuids {
+		if cp, ok := c.profileCache[x]; ok && now.Before(cp.expires) {
+			out[x] = cp.profile
+		} else {
+			missing = append(missing, x)
+		}
+	}
+	c.profileMu.Unlock()
+	if len(missing) == 0 {
+		return out, nil
+	}
+	if err := c.profileLimiter.Wait(ctx); err != nil {
+		return nil, err
 	}
 	var resp profileResponse
 	err := c.request(ctx, http.MethodPost, profileBase+"/batch/profile/settings", "3", map[string]any{
 		"settings": profileSettings,
-		"userIds":  xuids,
+		"userIds":  missing,
 	}, &resp)
 	if err != nil {
 		return nil, err
 	}
-	return resp.profiles(), nil
+	fetched := resp.profiles()
+	c.profileMu.Lock()
+	for x, p := range fetched {
+		c.profileCache[x] = cachedProfile{profile: p, expires: time.Now().Add(profileCacheTTL)}
+		out[x] = p
+	}
+	c.profileMu.Unlock()
+	return out, nil
 }
 
 func (c *Client) GetProfile(ctx context.Context, xuid string) (*Profile, error) {
@@ -423,12 +477,18 @@ func (c *Client) GetProfile(ctx context.Context, xuid string) (*Profile, error) 
 // profile. The service matches modern gamertags without the suffix too.
 func (c *Client) LookupGamertag(ctx context.Context, gamertag string) (*Profile, error) {
 	gamertag = strings.TrimSpace(gamertag)
+	if err := c.profileLimiter.Wait(ctx); err != nil {
+		return nil, err
+	}
 	var resp profileResponse
 	u := fmt.Sprintf("%s/gt(%s)/profile/settings?settings=%s", profileBase, url.PathEscape(gamertag), strings.Join(profileSettings, ","))
 	if err := c.request(ctx, http.MethodGet, u, "3", nil, &resp); err != nil {
 		return nil, err
 	}
 	for _, p := range resp.profiles() {
+		c.profileMu.Lock()
+		c.profileCache[p.XUID] = cachedProfile{profile: p, expires: time.Now().Add(profileCacheTTL)}
+		c.profileMu.Unlock()
 		return p, nil
 	}
 	return nil, fmt.Errorf("xbl: no player named %q", gamertag)
