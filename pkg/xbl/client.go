@@ -75,6 +75,8 @@ type Client struct {
 	profileLimiter *rate.Limiter
 	profileMu      sync.Mutex
 	profileCache   map[string]cachedProfile
+	// First voice download path that worked, see DownloadVoice.
+	voicePath *string
 }
 
 type cachedProfile struct {
@@ -351,6 +353,64 @@ func (c *Client) DownloadAttachment(ctx context.Context, downloadURI string) ([]
 		}
 	}
 	return data, mime, nil
+}
+
+// voiceDownloadPaths are the candidate locations of a voice attachment's
+// audio. No public client fetches the audio itself (they all use the
+// transcript), so the first path that answers 2xx is remembered.
+var voiceDownloadPaths = []string{"", "/download", "/content", "/audio"}
+
+// DownloadVoice fetches the audio of a voice part and its content type.
+func (c *Client) DownloadVoice(ctx context.Context, voiceAttachmentID string) ([]byte, string, error) {
+	base := "https://attachments.xboxlive.com/attachments/" + url.PathEscape(voiceAttachmentID)
+	c.profileMu.Lock()
+	known := c.voicePath
+	c.profileMu.Unlock()
+	paths := voiceDownloadPaths
+	if known != nil {
+		paths = []string{*known}
+	}
+	var lastErr error
+	for _, suffix := range paths {
+		auth, err := c.Auth.Header(ctx)
+		if err != nil {
+			return nil, "", err
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+suffix, nil)
+		if err != nil {
+			return nil, "", err
+		}
+		req.Header.Set("Authorization", auth)
+		req.Header.Set("x-xbl-contract-version", "2")
+		req.Header.Set("Accept", "*/*")
+		req.Header.Set("Accept-Language", "en-US")
+		res, err := c.http.Do(req)
+		if err != nil {
+			return nil, "", err
+		}
+		data, readErr := io.ReadAll(io.LimitReader(res.Body, 20<<20))
+		res.Body.Close()
+		if res.StatusCode/100 != 2 || readErr != nil {
+			lastErr = &ResponseError{Status: res.StatusCode, URL: base + suffix, Body: truncate(data)}
+			continue
+		}
+		mime := res.Header.Get("Content-Type")
+		if strings.HasPrefix(mime, "application/json") {
+			// A JSON body is metadata, not audio; keep probing.
+			lastErr = &ResponseError{Status: res.StatusCode, URL: base + suffix, Body: truncate(data)}
+			continue
+		}
+		if known == nil {
+			c.profileMu.Lock()
+			c.voicePath = &suffix
+			c.profileMu.Unlock()
+		}
+		return data, mime, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("xbl: no voice download path answered")
+	}
+	return nil, "", lastErr
 }
 
 func (c *Client) TranscribeVoice(ctx context.Context, voiceAttachmentID string) (string, error) {

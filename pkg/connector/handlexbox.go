@@ -268,14 +268,7 @@ func (xc *XboxClient) convertMessage(ctx context.Context, portal *bridgev2.Porta
 		case xbl.PartImage:
 			out.Parts = append(out.Parts, xc.convertImage(ctx, portal, intent, &part, len(out.Parts)))
 		case xbl.PartVoice:
-			body := "Voice message"
-			if part.Duration > 0 {
-				body = fmt.Sprintf("Voice message (%.0fs)", part.Duration)
-			}
-			if transcript, err := xc.Client.TranscribeVoice(ctx, part.VoiceAttachmentID); err == nil && transcript != "" {
-				body += ": " + transcript
-			}
-			text.WriteString(body)
+			out.Parts = append(out.Parts, xc.convertVoice(ctx, portal, intent, &part, len(out.Parts)))
 		case xbl.PartFeedItem:
 			text.WriteString("Shared an activity feed item")
 			if part.Locator != "" {
@@ -339,6 +332,46 @@ func (xc *XboxClient) convertImage(ctx context.Context, portal *bridgev2.Portal,
 	content.Body = fileName
 	content.FileName = fileName
 	content.Info = &event.FileInfo{MimeType: mime, Size: len(data), Width: part.Width, Height: part.Height}
+	return out
+}
+
+// convertVoice delivers the audio as m.audio with the transcript as the
+// caption, or the transcript alone when the audio cannot be fetched.
+func (xc *XboxClient) convertVoice(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, part *xbl.ContentPart, index int) *bridgev2.ConvertedMessagePart {
+	log := zerolog.Ctx(ctx)
+	caption := "Voice message"
+	if part.Duration > 0 {
+		caption = fmt.Sprintf("Voice message (%.0fs)", part.Duration)
+	}
+	if transcript, err := xc.Client.TranscribeVoice(ctx, part.VoiceAttachmentID); err == nil && transcript != "" {
+		caption += ": " + transcript
+	}
+	content := &event.MessageEventContent{MsgType: event.MsgText, Body: caption}
+	out := &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
+	if index > 0 {
+		out.ID = networkid.PartID(fmt.Sprintf("%d", index))
+	}
+	data, mime, err := xc.Client.DownloadVoice(ctx, part.VoiceAttachmentID)
+	if err != nil {
+		log.Warn().Err(err).Str("voice_attachment_id", part.VoiceAttachmentID).Msg("Failed to download voice message, sending transcript only")
+		return out
+	}
+	if mime == "" || mime == "application/octet-stream" {
+		mime = http.DetectContentType(data)
+	}
+	fileName := "voice" + exmime.ExtensionFromMimetype(mime)
+	url, file, err := intent.UploadMedia(ctx, portal.MXID, data, fileName, mime)
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to reupload voice message, sending transcript only")
+		return out
+	}
+	log.Debug().Str("mime", mime).Int("size", len(data)).Msg("Bridged voice message audio")
+	content.MsgType = event.MsgAudio
+	content.URL = url
+	content.File = file
+	content.FileName = fileName
+	content.Info = &event.FileInfo{MimeType: mime, Size: len(data), Duration: int(part.Duration * 1000)}
+	content.MSC3245Voice = &event.MSC3245Voice{}
 	return out
 }
 
