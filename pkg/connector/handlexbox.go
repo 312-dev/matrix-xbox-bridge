@@ -19,6 +19,7 @@ package connector
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -397,7 +398,14 @@ func (xc *XboxClient) convertFeedItem(ctx context.Context, portal *bridgev2.Port
 		content.Body += " (" + part.Locator + ")"
 	}
 	item, err := xc.Client.GetFeedItem(ctx, part.Locator)
-	if err != nil {
+	if errors.Is(err, xbl.ErrFeedItemGone) {
+		kind := "Game clip"
+		if strings.Contains(part.Locator, "screenshots") {
+			kind = "Screenshot"
+		}
+		content.Body = kind + " (no longer available on Xbox)"
+		return out
+	} else if err != nil {
 		log.Warn().Err(err).Str("locator", part.Locator).Msg("Failed to resolve feed item")
 		return out
 	}

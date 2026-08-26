@@ -19,6 +19,7 @@ package connector
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/commands"
@@ -118,7 +119,7 @@ func (xc *XboxClient) fixMediaInPortal(ctx context.Context, portal *bridgev2.Por
 		} else {
 			converted = xc.convertFeedItem(ctx, portal, intent, media, 0)
 		}
-		if converted.Content.URL == "" {
+		if converted.Content.URL == "" && !strings.Contains(converted.Content.Body, "no longer available") {
 			failed++
 			continue
 		}

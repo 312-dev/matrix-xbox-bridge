@@ -363,10 +363,9 @@ func (c *Client) DownloadAttachment(ctx context.Context, downloadURI string) ([]
 	return data, mime, nil
 }
 
-// voiceProbes are the request variants tried against
-// attachments.xboxlive.com/attachments/{id}. The bare path answers 400 to a
-// plain GET, so it is a real route that wants a format or an audio Accept;
-// nothing public documents which. The first variant that answers with
+// voiceProbeSpecs are the request variants tried against
+// attachments.xboxlive.com/attachments/{id}. The route needs a fileType
+// query (the bare path answers 400); the first variant that answers with
 // audio is remembered.
 type voiceProbeSpec struct {
 	Query    string
@@ -377,17 +376,12 @@ type voiceProbeSpec struct {
 // fileType is the parameter the route recognises (aac answers a JSON
 // errorCode rather than a bare 400); the values are the ones the upload
 // endpoint accepts.
+// wav is what the service actually serves (audio/wave); the others stay as
+// fallbacks in case a future client uploads a different type.
 var voiceProbeSpecs = []voiceProbeSpec{
-	{"?fileType=silk", "*/*", "2"},
 	{"?fileType=wav", "*/*", "2"},
 	{"?fileType=aac", "*/*", "2"},
-	{"?fileType=m4a", "*/*", "2"},
-	{"?fileType=mp4", "*/*", "2"},
-	{"?fileType=ogg", "*/*", "2"},
-	{"?fileType=opus", "*/*", "2"},
-	{"?fileType=mp3", "*/*", "2"},
-	{"?fileType=silk", "*/*", "1"},
-	{"?fileType=silk", "*/*", "3"},
+	{"?fileType=silk", "*/*", "2"},
 }
 
 // VoiceProbe records one attempt so the caller can log what the service said.
@@ -493,6 +487,9 @@ type Thumbnail struct {
 // renders. Field names follow gameclipsmetadata / screenshotsmetadata.
 type FeedItem struct {
 	Kind              string      // "clip" or "screenshot"
+	ID                string      // GameClipID or ScreenshotID, whichever is set
+	GameClipID        string      `json:"gameClipId"`
+	ScreenshotID      string      `json:"screenshotId"`
 	UserCaption       string      `json:"userCaption"`
 	TitleName         string      `json:"titleName"`
 	ClipName          string      `json:"clipName"`
@@ -529,42 +526,62 @@ func (f *FeedItem) LargestThumbnail() *Thumbnail {
 	return best
 }
 
-// GetFeedItem resolves a feedItem locator (a scheme-less metadata URL) into
-// its record. The single-item endpoints wrap the record in "gameClip" or
-// "screenshot"; the list endpoints in a plural array.
+var feedLocatorRegex = regexp.MustCompile(`^(?:https?://)?(gameclipsmetadata|screenshotsmetadata)\.xboxlive\.com/users/xuid\((\d+)\)/scids/([0-9a-f-]+)/(clips|screenshots)/([0-9a-f-]+)$`)
+
+// ErrFeedItemGone means the clip or screenshot no longer exists on Xbox
+// (unsaved captures are removed after a while).
+var ErrFeedItemGone = errors.New("xbl: feed item is no longer available")
+
+type feedListResponse struct {
+	GameClips   []FeedItem `json:"gameClips"`
+	Screenshots []FeedItem `json:"screenshots"`
+	PagingInfo  struct {
+		ContinuationToken string `json:"continuationToken"`
+	} `json:"pagingInfo"`
+}
+
+// GetFeedItem resolves a feedItem locator into its record. The per-item
+// endpoint the locator names answers an empty object, so the owner's clip
+// or screenshot list is walked instead and matched on id.
 func (c *Client) GetFeedItem(ctx context.Context, locator string) (*FeedItem, error) {
-	target := locator
-	if !strings.Contains(target, "://") {
-		target = "https://" + target
+	m := feedLocatorRegex.FindStringSubmatch(strings.TrimSpace(locator))
+	if m == nil {
+		return nil, fmt.Errorf("xbl: unrecognised feed item locator %q", locator)
 	}
-	var body json.RawMessage
-	if err := c.request(ctx, http.MethodGet, target, "1", nil, &body); err != nil {
-		return nil, err
+	host, xuid, kind, itemID := m[1], m[2], m[4], m[5]
+	base := fmt.Sprintf("https://%s.xboxlive.com/users/xuid(%s)/%s?maxItems=100", host, xuid, kind)
+	token := ""
+	for page := 0; page < 10; page++ {
+		u := base
+		if token != "" {
+			u += "&continuationToken=" + url.QueryEscape(token)
+		}
+		var resp feedListResponse
+		if err := c.request(ctx, http.MethodGet, u, "1", nil, &resp); err != nil {
+			return nil, err
+		}
+		items := resp.GameClips
+		itemKind := "clip"
+		if kind == "screenshots" {
+			items = resp.Screenshots
+			itemKind = "screenshot"
+		}
+		for i := range items {
+			items[i].ID = items[i].GameClipID
+			if items[i].ID == "" {
+				items[i].ID = items[i].ScreenshotID
+			}
+			if strings.EqualFold(items[i].ID, itemID) {
+				items[i].Kind = itemKind
+				return &items[i], nil
+			}
+		}
+		if resp.PagingInfo.ContinuationToken == "" || len(items) == 0 {
+			break
+		}
+		token = resp.PagingInfo.ContinuationToken
 	}
-	var raw struct {
-		GameClip    *FeedItem  `json:"gameClip"`
-		Screenshot  *FeedItem  `json:"screenshot"`
-		GameClips   []FeedItem `json:"gameClips"`
-		Screenshots []FeedItem `json:"screenshots"`
-	}
-	if err := json.Unmarshal(body, &raw); err != nil {
-		return nil, fmt.Errorf("xbl: feed item at %s: %w: %s", locator, err, truncate(body))
-	}
-	switch {
-	case raw.GameClip != nil:
-		raw.GameClip.Kind = "clip"
-		return raw.GameClip, nil
-	case raw.Screenshot != nil:
-		raw.Screenshot.Kind = "screenshot"
-		return raw.Screenshot, nil
-	case len(raw.GameClips) > 0:
-		raw.GameClips[0].Kind = "clip"
-		return &raw.GameClips[0], nil
-	case len(raw.Screenshots) > 0:
-		raw.Screenshots[0].Kind = "screenshot"
-		return &raw.Screenshots[0], nil
-	}
-	return nil, fmt.Errorf("xbl: feed item at %s has no clip or screenshot: %s", locator, truncate(body))
+	return nil, ErrFeedItemGone
 }
 
 // DownloadMedia fetches a rendition or thumbnail; these are signed CDN URLs
