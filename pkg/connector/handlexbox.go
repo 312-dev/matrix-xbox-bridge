@@ -18,6 +18,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
@@ -351,9 +352,14 @@ func (xc *XboxClient) convertVoice(ctx context.Context, portal *bridgev2.Portal,
 	if index > 0 {
 		out.ID = networkid.PartID(fmt.Sprintf("%d", index))
 	}
-	data, mime, err := xc.Client.DownloadVoice(ctx, part.VoiceAttachmentID)
+	data, mime, probes, err := xc.Client.DownloadVoice(ctx, part.VoiceAttachmentID)
 	if err != nil {
-		log.Warn().Err(err).Str("voice_attachment_id", part.VoiceAttachmentID).Msg("Failed to download voice message, sending transcript only")
+		rawPart, _ := json.Marshal(part)
+		log.Warn().Err(err).
+			Str("voice_attachment_id", part.VoiceAttachmentID).
+			RawJSON("voice_part", rawPart).
+			Interface("probes", probes).
+			Msg("Failed to download voice message, sending transcript only")
 		return out
 	}
 	if mime == "" || mime == "application/octet-stream" {

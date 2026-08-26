@@ -189,10 +189,18 @@ func (c *Client) GetConversation(ctx context.Context, convType, convID string, m
 	if maxItems <= 0 {
 		maxItems = 100
 	}
-	var conv Conversation
-	u := fmt.Sprintf("%s/conversations/%s/%s?maxItems=%d", messagingBase, convType, url.PathEscape(convID), maxItems)
-	err := c.request(ctx, http.MethodGet, u, "2", nil, &conv)
-	return &conv, err
+	// Busy conversations answer 500 above roughly 100 items, so a large
+	// request steps down rather than failing outright.
+	for {
+		var conv Conversation
+		u := fmt.Sprintf("%s/conversations/%s/%s?maxItems=%d", messagingBase, convType, url.PathEscape(convID), maxItems)
+		err := c.request(ctx, http.MethodGet, u, "2", nil, &conv)
+		if err != nil && IsStatus(err, http.StatusInternalServerError) && maxItems > 50 {
+			maxItems /= 2
+			continue
+		}
+		return &conv, err
+	}
 }
 
 // GetConversationWithUser returns the 1:1 conversation with a xuid. The id
@@ -357,11 +365,20 @@ func (c *Client) DownloadAttachment(ctx context.Context, downloadURI string) ([]
 
 // voiceDownloadPaths are the candidate locations of a voice attachment's
 // audio. No public client fetches the audio itself (they all use the
-// transcript), so the first path that answers 2xx is remembered.
-var voiceDownloadPaths = []string{"", "/download", "/content", "/audio"}
+// transcript), so the first path that answers with audio is remembered.
+var voiceDownloadPaths = []string{"", "/download", "/content", "/audio", "/media", "/file"}
 
-// DownloadVoice fetches the audio of a voice part and its content type.
-func (c *Client) DownloadVoice(ctx context.Context, voiceAttachmentID string) ([]byte, string, error) {
+// VoiceProbe records one attempt so the caller can log what the service said.
+type VoiceProbe struct {
+	URL    string
+	Status int
+	Body   string
+}
+
+// DownloadVoice fetches the audio of a voice part and its content type. A
+// JSON answer is treated as metadata: any URL-looking field in it is
+// followed once. The probes made are returned alongside any error.
+func (c *Client) DownloadVoice(ctx context.Context, voiceAttachmentID string) ([]byte, string, []VoiceProbe, error) {
 	base := "https://attachments.xboxlive.com/attachments/" + url.PathEscape(voiceAttachmentID)
 	c.profileMu.Lock()
 	known := c.voicePath
@@ -370,34 +387,56 @@ func (c *Client) DownloadVoice(ctx context.Context, voiceAttachmentID string) ([
 	if known != nil {
 		paths = []string{*known}
 	}
-	var lastErr error
-	for _, suffix := range paths {
-		auth, err := c.Auth.Header(ctx)
+	var probes []VoiceProbe
+	fetch := func(target string, withAuth bool) ([]byte, string, int, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
-			return nil, "", err
+			return nil, "", 0, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+suffix, nil)
-		if err != nil {
-			return nil, "", err
+		if withAuth {
+			auth, err := c.Auth.Header(ctx)
+			if err != nil {
+				return nil, "", 0, err
+			}
+			req.Header.Set("Authorization", auth)
+			req.Header.Set("x-xbl-contract-version", "2")
+			req.Header.Set("Accept-Language", "en-US")
 		}
-		req.Header.Set("Authorization", auth)
-		req.Header.Set("x-xbl-contract-version", "2")
 		req.Header.Set("Accept", "*/*")
-		req.Header.Set("Accept-Language", "en-US")
 		res, err := c.http.Do(req)
 		if err != nil {
-			return nil, "", err
+			return nil, "", 0, err
 		}
-		data, readErr := io.ReadAll(io.LimitReader(res.Body, 20<<20))
-		res.Body.Close()
-		if res.StatusCode/100 != 2 || readErr != nil {
-			lastErr = &ResponseError{Status: res.StatusCode, URL: base + suffix, Body: truncate(data)}
+		defer res.Body.Close()
+		data, err := io.ReadAll(io.LimitReader(res.Body, 20<<20))
+		return data, res.Header.Get("Content-Type"), res.StatusCode, err
+	}
+	for _, suffix := range paths {
+		target := base + suffix
+		data, mime, status, err := fetch(target, true)
+		if err != nil {
+			return nil, "", probes, err
+		}
+		probes = append(probes, VoiceProbe{URL: target, Status: status, Body: truncate(data)})
+		if status/100 != 2 {
 			continue
 		}
-		mime := res.Header.Get("Content-Type")
 		if strings.HasPrefix(mime, "application/json") {
-			// A JSON body is metadata, not audio; keep probing.
-			lastErr = &ResponseError{Status: res.StatusCode, URL: base + suffix, Body: truncate(data)}
+			var meta map[string]any
+			if json.Unmarshal(data, &meta) == nil {
+				for _, v := range meta {
+					if str, ok := v.(string); ok && strings.HasPrefix(str, "https://") {
+						d2, m2, s2, err := fetch(str, false)
+						if err != nil {
+							return nil, "", probes, err
+						}
+						probes = append(probes, VoiceProbe{URL: str, Status: s2, Body: fmt.Sprintf("%d bytes %s", len(d2), m2)})
+						if s2/100 == 2 && !strings.HasPrefix(m2, "application/json") {
+							return d2, m2, probes, nil
+						}
+					}
+				}
+			}
 			continue
 		}
 		if known == nil {
@@ -405,12 +444,9 @@ func (c *Client) DownloadVoice(ctx context.Context, voiceAttachmentID string) ([
 			c.voicePath = &suffix
 			c.profileMu.Unlock()
 		}
-		return data, mime, nil
+		return data, mime, probes, nil
 	}
-	if lastErr == nil {
-		lastErr = errors.New("xbl: no voice download path answered")
-	}
-	return nil, "", lastErr
+	return nil, "", probes, errors.New("xbl: no voice download path answered with audio")
 }
 
 func (c *Client) TranscribeVoice(ctx context.Context, voiceAttachmentID string) (string, error) {

@@ -82,7 +82,7 @@ func (xc *XboxClient) fixVoiceInPortal(ctx context.Context, portal *bridgev2.Por
 	if convType == "" {
 		convType = xbl.ConversationOneToOne
 	}
-	conv, err := xc.Client.GetConversation(ctx, convType, string(portal.ID), 200)
+	conv, err := xc.Client.GetConversation(ctx, convType, string(portal.ID), 100)
 	if err != nil {
 		portal.Log.Warn().Err(err).Msg("fix-voice: failed to fetch conversation")
 		return
