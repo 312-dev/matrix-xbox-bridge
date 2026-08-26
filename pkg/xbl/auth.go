@@ -99,9 +99,9 @@ type Tokens struct {
 	MSAExpiry       time.Time `json:"msa_expiry,omitempty"`
 
 	// FlowDevice only.
-	SigningKeyPEM    string    `json:"signing_key_pem,omitempty"`
-	DeviceID         string    `json:"device_id,omitempty"`
-	DeviceToken      string    `json:"device_token,omitempty"`
+	SigningKeyPEM       string    `json:"signing_key_pem,omitempty"`
+	DeviceID            string    `json:"device_id,omitempty"`
+	DeviceToken         string    `json:"device_token,omitempty"`
 	DeviceTokenNotAfter time.Time `json:"device_token_not_after,omitempty"`
 
 	UserToken         string    `json:"user_token,omitempty"`
