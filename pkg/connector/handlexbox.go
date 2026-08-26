@@ -75,6 +75,7 @@ func (xc *XboxClient) syncInbox(ctx context.Context) {
 		if maxAge := xc.Main.Config.MaxChatAgeDays; maxAge > 0 && !lastTS.IsZero() {
 			createPortal = time.Since(lastTS) < time.Duration(maxAge)*24*time.Hour
 		}
+		log.Debug().Str("conversation_id", conv.ConversationID).Int("inbox_total", inbox.TotalCount).Int("inbox_listed", len(inbox.Conversations)).Time("conv_ts", conv.Timestamp.Time).Time("last_ts", lastTS).Bool("create_portal", createPortal).Msg("Inbox conversation")
 		xc.UserLogin.QueueRemoteEvent(&simplevent.ChatResync{
 			EventMeta: simplevent.EventMeta{
 				Type:         bridgev2.RemoteEventChatResync,
