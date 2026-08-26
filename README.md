@@ -72,6 +72,9 @@ password changes or sessions are revoked.
 Docker: the image runs `docker-run.sh`, which generates the config on the
 first start and the registration on the second, then runs the bridge as uid
 1337 with `/data` mounted. Build with `docker build -t matrix-xbox-bridge .`.
+Tagged releases publish `ghcr.io/312-dev/matrix-xbox-bridge:<tag>` and static
+binaries for linux amd64/arm64/arm and macOS arm64 on the GitHub release page.
+Changes per release are in `CHANGELOG.md`.
 
 The `-tags goolm` build uses mautrix's pure-Go Olm, so no libolm is needed
 in the image.

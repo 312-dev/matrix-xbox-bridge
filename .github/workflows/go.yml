@@ -1,0 +1,15 @@
+name: Go
+
+on: [push, pull_request]
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - run: gofmt -l . | tee /dev/stderr | test -z "$(cat)"
+      - run: go vet -tags goolm ./...
+      - run: ./build.sh
