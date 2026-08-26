@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"maunium.net/go/mautrix/bridgev2"
-	"maunium.net/go/mautrix/bridgev2/commands"
 	"maunium.net/go/mautrix/bridgev2/database"
 
 	"github.com/312-dev/matrix-xbox-bridge/pkg/xbl"
@@ -41,7 +40,6 @@ var _ bridgev2.ConfigValidatingNetwork = (*XboxConnector)(nil)
 func (xc *XboxConnector) Init(bridge *bridgev2.Bridge) {
 	xc.Bridge = bridge
 	xc.http = &http.Client{Timeout: 60 * time.Second}
-	bridge.Commands.(*commands.Processor).AddHandlers(cmdFixMedia)
 }
 
 func (xc *XboxConnector) Start(ctx context.Context) error {
