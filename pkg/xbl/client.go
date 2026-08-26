@@ -472,15 +472,15 @@ func (c *Client) DownloadVoice(ctx context.Context, voiceAttachmentID string) ([
 
 // MediaURI is one downloadable rendition of a feed item.
 type MediaURI struct {
-	URI      string `json:"uri"`
-	FileSize int64  `json:"fileSize"`
-	URIType  string `json:"uriType"`
+	URI      string      `json:"uri"`
+	FileSize int64       `json:"fileSize"`
+	URIType  LooseString `json:"uriType"`
 }
 
 type Thumbnail struct {
-	URI           string `json:"uri"`
-	FileSize      int64  `json:"fileSize"`
-	ThumbnailType string `json:"thumbnailType"`
+	URI           string      `json:"uri"`
+	FileSize      int64       `json:"fileSize"`
+	ThumbnailType LooseString `json:"thumbnailType"`
 }
 
 // FeedItem is the subset of a game clip or screenshot record the bridge
@@ -508,7 +508,7 @@ func (f *FeedItem) Best() *MediaURI {
 	var best *MediaURI
 	for i := range uris {
 		u := &uris[i]
-		if best == nil || (u.URIType == "Download" && best.URIType != "Download") || (u.URIType == best.URIType && u.FileSize > best.FileSize) {
+		if best == nil || (u.URIType == "Download" && best.URIType != "Download") || (u.URIType == best.URIType && u.FileSize > best.FileSize) || (best.URIType != "Download" && u.FileSize > best.FileSize) {
 			best = u
 		}
 	}

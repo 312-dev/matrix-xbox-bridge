@@ -59,6 +59,19 @@ func (t XboxTime) MarshalJSON() ([]byte, error) {
 	return json.Marshal(t.Time.UTC().Format("2006-01-02T15:04:05.0000000Z"))
 }
 
+// LooseString accepts a JSON string or number; the metadata services are
+// inconsistent about which they emit for enum-like fields.
+type LooseString string
+
+func (x *LooseString) UnmarshalJSON(b []byte) error {
+	s := strings.Trim(string(b), `"`)
+	if s == "null" {
+		s = ""
+	}
+	*x = LooseString(s)
+	return nil
+}
+
 // XUIDNumber decodes fields the service sends as a JSON number even though
 // every other xuid is a string (owner, directMentionPayload.users).
 type XUIDNumber string
@@ -100,6 +113,14 @@ type ContentPart struct {
 
 	// directMention
 	XUID string `json:"xuid,omitempty"`
+
+	// title (a shared game); the service's field names for this part are
+	// not documented, so the common candidates are mapped and the raw part
+	// is logged when none fit.
+	TitleID   string `json:"titleId,omitempty"`
+	TitleName string `json:"titleName,omitempty"`
+	Name      string `json:"name,omitempty"`
+	ImageURI  string `json:"imageUri,omitempty"`
 }
 
 const (
@@ -110,6 +131,7 @@ const (
 	PartFeedItem      = "feedItem"
 	PartVoice         = "voice"
 	PartDirectMention = "directMention"
+	PartTitle         = "title"
 )
 
 type ContentPayload struct {

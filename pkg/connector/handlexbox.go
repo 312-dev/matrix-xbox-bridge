@@ -273,7 +273,27 @@ func (xc *XboxClient) convertMessage(ctx context.Context, portal *bridgev2.Porta
 			out.Parts = append(out.Parts, xc.convertVoice(ctx, portal, intent, &part, len(out.Parts)))
 		case xbl.PartFeedItem:
 			out.Parts = append(out.Parts, xc.convertFeedItem(ctx, portal, intent, &part, len(out.Parts)))
+		case xbl.PartTitle:
+			name := part.TitleName
+			if name == "" {
+				name = part.Name
+			}
+			if name == "" {
+				name = part.Text
+			}
+			if name != "" {
+				text.WriteString("Shared a game: " + name)
+			} else {
+				text.WriteString("Shared a game")
+				if part.TitleID != "" {
+					text.WriteString(" (title " + part.TitleID + ")")
+				}
+			}
+			rawPart, _ := json.Marshal(part)
+			zerolog.Ctx(ctx).Debug().RawJSON("title_part", rawPart).Msg("Bridged title part")
 		default:
+			rawPart, _ := json.Marshal(part)
+			zerolog.Ctx(ctx).Warn().Str("content_type", part.ContentType).RawJSON("part", rawPart).Msg("Unsupported content part")
 			text.WriteString(fmt.Sprintf("[unsupported %s part]", part.ContentType))
 		}
 	}
