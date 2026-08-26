@@ -271,10 +271,7 @@ func (xc *XboxClient) convertMessage(ctx context.Context, portal *bridgev2.Porta
 		case xbl.PartVoice:
 			out.Parts = append(out.Parts, xc.convertVoice(ctx, portal, intent, &part, len(out.Parts)))
 		case xbl.PartFeedItem:
-			text.WriteString("Shared an activity feed item")
-			if part.Locator != "" {
-				text.WriteString(" (" + part.Locator + ")")
-			}
+			out.Parts = append(out.Parts, xc.convertFeedItem(ctx, portal, intent, &part, len(out.Parts)))
 		default:
 			text.WriteString(fmt.Sprintf("[unsupported %s part]", part.ContentType))
 		}
@@ -340,9 +337,10 @@ func (xc *XboxClient) convertImage(ctx context.Context, portal *bridgev2.Portal,
 // caption, or the transcript alone when the audio cannot be fetched.
 func (xc *XboxClient) convertVoice(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, part *xbl.ContentPart, index int) *bridgev2.ConvertedMessagePart {
 	log := zerolog.Ctx(ctx)
+	// duration is in milliseconds on the wire.
 	caption := "Voice message"
 	if part.Duration > 0 {
-		caption = fmt.Sprintf("Voice message (%.0fs)", part.Duration)
+		caption = fmt.Sprintf("Voice message (%.0fs)", part.Duration/1000)
 	}
 	if transcript, err := xc.Client.TranscribeVoice(ctx, part.VoiceAttachmentID); err == nil && transcript != "" {
 		caption += ": " + transcript
@@ -376,8 +374,91 @@ func (xc *XboxClient) convertVoice(ctx context.Context, portal *bridgev2.Portal,
 	content.URL = url
 	content.File = file
 	content.FileName = fileName
-	content.Info = &event.FileInfo{MimeType: mime, Size: len(data), Duration: int(part.Duration * 1000)}
+	content.Info = &event.FileInfo{MimeType: mime, Size: len(data), Duration: int(part.Duration)}
 	content.MSC3245Voice = &event.MSC3245Voice{}
+	return out
+}
+
+// Largest clip the bridge will re-upload; Synapse's max_upload_size is
+// 100M and the room should not fill with multi-hundred-MB captures.
+const feedMediaMaxSize = 90 * 1024 * 1024
+
+// convertFeedItem renders a shared game clip as m.video (or a screenshot as
+// m.image) with its thumbnail, falling back to a caption with the metadata
+// link when the media cannot be fetched.
+func (xc *XboxClient) convertFeedItem(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, part *xbl.ContentPart, index int) *bridgev2.ConvertedMessagePart {
+	log := zerolog.Ctx(ctx)
+	content := &event.MessageEventContent{MsgType: event.MsgText, Body: "Shared an activity feed item"}
+	out := &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
+	if index > 0 {
+		out.ID = networkid.PartID(fmt.Sprintf("%d", index))
+	}
+	if part.Locator != "" {
+		content.Body += " (" + part.Locator + ")"
+	}
+	item, err := xc.Client.GetFeedItem(ctx, part.Locator)
+	if err != nil {
+		log.Warn().Err(err).Str("locator", part.Locator).Msg("Failed to resolve feed item")
+		return out
+	}
+	caption := item.TitleName
+	if item.Kind == "clip" {
+		caption = "Game clip"
+		if item.TitleName != "" {
+			caption += " from " + item.TitleName
+		}
+		if item.DurationInSeconds > 0 {
+			caption += fmt.Sprintf(" (%.0fs)", item.DurationInSeconds)
+		}
+	} else if item.TitleName != "" {
+		caption = "Screenshot from " + item.TitleName
+	} else {
+		caption = "Screenshot"
+	}
+	if item.UserCaption != "" {
+		caption += ": " + item.UserCaption
+	}
+	content.Body = caption
+	best := item.Best()
+	if best == nil {
+		return out
+	}
+	data, mime, err := xc.Client.DownloadMedia(ctx, best.URI, feedMediaMaxSize)
+	if err != nil {
+		log.Warn().Err(err).Str("locator", part.Locator).Msg("Failed to download feed item media, sending caption only")
+		return out
+	}
+	if mime == "" || mime == "application/octet-stream" {
+		mime = http.DetectContentType(data)
+	}
+	fileName := item.Kind + exmime.ExtensionFromMimetype(mime)
+	mxc, file, err := intent.UploadMedia(ctx, portal.MXID, data, fileName, mime)
+	if err != nil {
+		log.Warn().Err(err).Msg("Failed to reupload feed item media, sending caption only")
+		return out
+	}
+	if item.Kind == "clip" {
+		content.MsgType = event.MsgVideo
+	} else {
+		content.MsgType = event.MsgImage
+	}
+	content.URL = mxc
+	content.File = file
+	content.FileName = fileName
+	content.Info = &event.FileInfo{MimeType: mime, Size: len(data), Duration: int(item.DurationInSeconds * 1000)}
+	if thumb := item.LargestThumbnail(); thumb != nil && item.Kind == "clip" {
+		if tdata, tmime, err := xc.Client.DownloadMedia(ctx, thumb.URI, 5<<20); err == nil {
+			if tmime == "" || tmime == "application/octet-stream" {
+				tmime = http.DetectContentType(tdata)
+			}
+			if turl, tfile, err := intent.UploadMedia(ctx, portal.MXID, tdata, "thumbnail"+exmime.ExtensionFromMimetype(tmime), tmime); err == nil {
+				content.Info.ThumbnailURL = turl
+				content.Info.ThumbnailFile = tfile
+				content.Info.ThumbnailInfo = &event.FileInfo{MimeType: tmime, Size: len(tdata)}
+			}
+		}
+	}
+	log.Debug().Str("kind", item.Kind).Str("mime", mime).Int("size", len(data)).Msg("Bridged feed item media")
 	return out
 }
 

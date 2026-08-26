@@ -75,8 +75,8 @@ type Client struct {
 	profileLimiter *rate.Limiter
 	profileMu      sync.Mutex
 	profileCache   map[string]cachedProfile
-	// First voice download path that worked, see DownloadVoice.
-	voicePath *string
+	// First voice download variant that worked, see DownloadVoice.
+	voiceSpec *voiceProbeSpec
 }
 
 type cachedProfile struct {
@@ -363,15 +363,37 @@ func (c *Client) DownloadAttachment(ctx context.Context, downloadURI string) ([]
 	return data, mime, nil
 }
 
-// voiceDownloadPaths are the candidate locations of a voice attachment's
-// audio. No public client fetches the audio itself (they all use the
-// transcript), so the first path that answers with audio is remembered.
-var voiceDownloadPaths = []string{"", "/download", "/content", "/audio", "/media", "/file"}
+// voiceProbes are the request variants tried against
+// attachments.xboxlive.com/attachments/{id}. The bare path answers 400 to a
+// plain GET, so it is a real route that wants a format or an audio Accept;
+// nothing public documents which. The first variant that answers with
+// audio is remembered.
+type voiceProbeSpec struct {
+	Query    string
+	Accept   string
+	Contract string
+}
+
+var voiceProbeSpecs = []voiceProbeSpec{
+	{"", "audio/aac", "2"},
+	{"", "audio/mp4", "2"},
+	{"", "audio/*", "2"},
+	{"?format=aac", "*/*", "2"},
+	{"?format=silk", "*/*", "2"},
+	{"?format=wav", "*/*", "2"},
+	{"?fileType=aac", "*/*", "2"},
+	{"?type=aac", "*/*", "2"},
+	{"", "*/*", "1"},
+	{"", "*/*", "3"},
+	{"?format=aac", "audio/aac", "1"},
+}
 
 // VoiceProbe records one attempt so the caller can log what the service said.
 type VoiceProbe struct {
 	URL    string
+	Accept string
 	Status int
+	Mime   string
 	Body   string
 }
 
@@ -381,14 +403,14 @@ type VoiceProbe struct {
 func (c *Client) DownloadVoice(ctx context.Context, voiceAttachmentID string) ([]byte, string, []VoiceProbe, error) {
 	base := "https://attachments.xboxlive.com/attachments/" + url.PathEscape(voiceAttachmentID)
 	c.profileMu.Lock()
-	known := c.voicePath
+	known := c.voiceSpec
 	c.profileMu.Unlock()
-	paths := voiceDownloadPaths
+	specs := voiceProbeSpecs
 	if known != nil {
-		paths = []string{*known}
+		specs = []voiceProbeSpec{*known}
 	}
 	var probes []VoiceProbe
-	fetch := func(target string, withAuth bool) ([]byte, string, int, error) {
+	fetch := func(target, accept, contract string, withAuth bool) ([]byte, string, int, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
 			return nil, "", 0, err
@@ -399,10 +421,10 @@ func (c *Client) DownloadVoice(ctx context.Context, voiceAttachmentID string) ([
 				return nil, "", 0, err
 			}
 			req.Header.Set("Authorization", auth)
-			req.Header.Set("x-xbl-contract-version", "2")
+			req.Header.Set("x-xbl-contract-version", contract)
 			req.Header.Set("Accept-Language", "en-US")
 		}
-		req.Header.Set("Accept", "*/*")
+		req.Header.Set("Accept", accept)
 		res, err := c.http.Do(req)
 		if err != nil {
 			return nil, "", 0, err
@@ -411,13 +433,13 @@ func (c *Client) DownloadVoice(ctx context.Context, voiceAttachmentID string) ([
 		data, err := io.ReadAll(io.LimitReader(res.Body, 20<<20))
 		return data, res.Header.Get("Content-Type"), res.StatusCode, err
 	}
-	for _, suffix := range paths {
-		target := base + suffix
-		data, mime, status, err := fetch(target, true)
+	for _, spec := range specs {
+		target := base + spec.Query
+		data, mime, status, err := fetch(target, spec.Accept, spec.Contract, true)
 		if err != nil {
 			return nil, "", probes, err
 		}
-		probes = append(probes, VoiceProbe{URL: target, Status: status, Body: truncate(data)})
+		probes = append(probes, VoiceProbe{URL: target, Accept: spec.Accept + "/v" + spec.Contract, Status: status, Mime: mime, Body: truncate(data)})
 		if status/100 != 2 {
 			continue
 		}
@@ -426,11 +448,11 @@ func (c *Client) DownloadVoice(ctx context.Context, voiceAttachmentID string) ([
 			if json.Unmarshal(data, &meta) == nil {
 				for _, v := range meta {
 					if str, ok := v.(string); ok && strings.HasPrefix(str, "https://") {
-						d2, m2, s2, err := fetch(str, false)
+						d2, m2, s2, err := fetch(str, "*/*", "", false)
 						if err != nil {
 							return nil, "", probes, err
 						}
-						probes = append(probes, VoiceProbe{URL: str, Status: s2, Body: fmt.Sprintf("%d bytes %s", len(d2), m2)})
+						probes = append(probes, VoiceProbe{URL: str, Status: s2, Mime: m2, Body: fmt.Sprintf("%d bytes", len(d2))})
 						if s2/100 == 2 && !strings.HasPrefix(m2, "application/json") {
 							return d2, m2, probes, nil
 						}
@@ -440,13 +462,128 @@ func (c *Client) DownloadVoice(ctx context.Context, voiceAttachmentID string) ([
 			continue
 		}
 		if known == nil {
+			spec := spec
 			c.profileMu.Lock()
-			c.voicePath = &suffix
+			c.voiceSpec = &spec
 			c.profileMu.Unlock()
 		}
 		return data, mime, probes, nil
 	}
-	return nil, "", probes, errors.New("xbl: no voice download path answered with audio")
+	return nil, "", probes, errors.New("xbl: no voice download variant answered with audio")
+}
+
+// ---- activity feed items (game clips, screenshots) ----
+
+// MediaURI is one downloadable rendition of a feed item.
+type MediaURI struct {
+	URI      string `json:"uri"`
+	FileSize int64  `json:"fileSize"`
+	URIType  string `json:"uriType"`
+}
+
+type Thumbnail struct {
+	URI           string `json:"uri"`
+	FileSize      int64  `json:"fileSize"`
+	ThumbnailType string `json:"thumbnailType"`
+}
+
+// FeedItem is the subset of a game clip or screenshot record the bridge
+// renders. Field names follow gameclipsmetadata / screenshotsmetadata.
+type FeedItem struct {
+	Kind              string      // "clip" or "screenshot"
+	UserCaption       string      `json:"userCaption"`
+	TitleName         string      `json:"titleName"`
+	ClipName          string      `json:"clipName"`
+	DurationInSeconds float64     `json:"durationInSeconds"`
+	Thumbnails        []Thumbnail `json:"thumbnails"`
+	GameClipURIs      []MediaURI  `json:"gameClipUris"`
+	ScreenshotURIs    []MediaURI  `json:"screenshotUris"`
+}
+
+// Best returns the largest rendition, preferring the Download type.
+func (f *FeedItem) Best() *MediaURI {
+	uris := f.GameClipURIs
+	if len(uris) == 0 {
+		uris = f.ScreenshotURIs
+	}
+	var best *MediaURI
+	for i := range uris {
+		u := &uris[i]
+		if best == nil || (u.URIType == "Download" && best.URIType != "Download") || (u.URIType == best.URIType && u.FileSize > best.FileSize) {
+			best = u
+		}
+	}
+	return best
+}
+
+func (f *FeedItem) LargestThumbnail() *Thumbnail {
+	var best *Thumbnail
+	for i := range f.Thumbnails {
+		t := &f.Thumbnails[i]
+		if best == nil || t.ThumbnailType == "Large" || (best.ThumbnailType != "Large" && t.FileSize > best.FileSize) {
+			best = t
+		}
+	}
+	return best
+}
+
+// GetFeedItem resolves a feedItem locator (a scheme-less metadata URL) into
+// its record. The single-item endpoints wrap the record in "gameClip" or
+// "screenshot"; the list endpoints in a plural array.
+func (c *Client) GetFeedItem(ctx context.Context, locator string) (*FeedItem, error) {
+	target := locator
+	if !strings.Contains(target, "://") {
+		target = "https://" + target
+	}
+	var raw struct {
+		GameClip    *FeedItem  `json:"gameClip"`
+		Screenshot  *FeedItem  `json:"screenshot"`
+		GameClips   []FeedItem `json:"gameClips"`
+		Screenshots []FeedItem `json:"screenshots"`
+	}
+	if err := c.request(ctx, http.MethodGet, target, "1", nil, &raw); err != nil {
+		return nil, err
+	}
+	switch {
+	case raw.GameClip != nil:
+		raw.GameClip.Kind = "clip"
+		return raw.GameClip, nil
+	case raw.Screenshot != nil:
+		raw.Screenshot.Kind = "screenshot"
+		return raw.Screenshot, nil
+	case len(raw.GameClips) > 0:
+		raw.GameClips[0].Kind = "clip"
+		return &raw.GameClips[0], nil
+	case len(raw.Screenshots) > 0:
+		raw.Screenshots[0].Kind = "screenshot"
+		return &raw.Screenshots[0], nil
+	}
+	return nil, fmt.Errorf("xbl: feed item at %s has no clip or screenshot", locator)
+}
+
+// DownloadMedia fetches a rendition or thumbnail; these are signed CDN URLs
+// that need no Xbox authorization.
+func (c *Client) DownloadMedia(ctx context.Context, mediaURL string, maxSize int64) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mediaURL, nil)
+	if err != nil {
+		return nil, "", err
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return nil, "", &ResponseError{Status: res.StatusCode, URL: "media download"}
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxSize+1))
+	if err != nil {
+		return nil, "", err
+	}
+	if int64(len(data)) > maxSize {
+		return nil, "", fmt.Errorf("xbl: media larger than %d bytes", maxSize)
+	}
+	return data, res.Header.Get("Content-Type"), nil
 }
 
 func (c *Client) TranscribeVoice(ctx context.Context, voiceAttachmentID string) (string, error) {

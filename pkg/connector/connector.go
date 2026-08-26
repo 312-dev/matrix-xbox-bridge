@@ -41,7 +41,7 @@ var _ bridgev2.ConfigValidatingNetwork = (*XboxConnector)(nil)
 func (xc *XboxConnector) Init(bridge *bridgev2.Bridge) {
 	xc.Bridge = bridge
 	xc.http = &http.Client{Timeout: 60 * time.Second}
-	bridge.Commands.(*commands.Processor).AddHandlers(cmdFixVoice)
+	bridge.Commands.(*commands.Processor).AddHandlers(cmdFixMedia)
 }
 
 func (xc *XboxConnector) Start(ctx context.Context) error {

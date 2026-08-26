@@ -27,18 +27,19 @@ import (
 	"github.com/312-dev/matrix-xbox-bridge/pkg/xbl"
 )
 
-var cmdFixVoice = &commands.FullHandler{
-	Func: fnFixVoice,
-	Name: "fix-voice",
+var cmdFixMedia = &commands.FullHandler{
+	Func:    fnFixMedia,
+	Name:    "fix-media",
+	Aliases: []string{"fix-media"},
 	Help: commands.HelpMeta{
 		Section:     commands.HelpSectionChats,
-		Description: "Re-bridge voice messages that were delivered as transcript text, as playable audio. Run in a portal, or pass `all`.",
+		Description: "Re-bridge voice messages and shared game clips that were delivered as text, as playable media. Run in a portal, or pass `all`.",
 		Args:        "[all]",
 	},
 	RequiresLogin: true,
 }
 
-func fnFixVoice(ce *commands.Event) {
+func fnFixMedia(ce *commands.Event) {
 	login := ce.User.GetDefaultLogin()
 	if login == nil {
 		ce.Reply("You are not logged in")
@@ -65,18 +66,18 @@ func fnFixVoice(ce *commands.Event) {
 	}
 	fixed, failed, skipped := 0, 0, 0
 	for _, portal := range portals {
-		f, fl, s := client.fixVoiceInPortal(ce.Ctx, portal)
+		f, fl, s := client.fixMediaInPortal(ce.Ctx, portal)
 		fixed += f
 		failed += fl
 		skipped += s
 	}
-	ce.Reply("Re-bridged %d voice message(s) as audio across %d room(s); %d could not be downloaded, %d were not bridged messages", fixed, len(portals), failed, skipped)
+	ce.Reply("Re-bridged %d message(s) as media across %d room(s); %d could not be downloaded, %d were not bridged messages", fixed, len(portals), failed, skipped)
 }
 
-// fixVoiceInPortal replaces each transcript-only voice message with an audio
-// event: send the new event, redact the old one, point the database row at
-// the replacement so later receipts and deletes still resolve.
-func (xc *XboxClient) fixVoiceInPortal(ctx context.Context, portal *bridgev2.Portal) (fixed, failed, skipped int) {
+// fixMediaInPortal replaces each text-only voice or feed item message with a
+// media event: send the new event, redact the old one, point the database
+// row at the replacement so later receipts and deletes still resolve.
+func (xc *XboxClient) fixMediaInPortal(ctx context.Context, portal *bridgev2.Portal) (fixed, failed, skipped int) {
 	meta := portal.Metadata.(*PortalMetadata)
 	convType := meta.Type
 	if convType == "" {
@@ -84,19 +85,19 @@ func (xc *XboxClient) fixVoiceInPortal(ctx context.Context, portal *bridgev2.Por
 	}
 	conv, err := xc.Client.GetConversation(ctx, convType, string(portal.ID), 100)
 	if err != nil {
-		portal.Log.Warn().Err(err).Msg("fix-voice: failed to fetch conversation")
+		portal.Log.Warn().Err(err).Msg("fix-media: failed to fetch conversation")
 		return
 	}
 	for i := range conv.Messages {
 		m := &conv.Messages[i]
-		var voice *xbl.ContentPart
+		var media *xbl.ContentPart
 		for _, part := range m.Parts() {
-			if part.ContentType == xbl.PartVoice {
-				voice = &part
+			if part.ContentType == xbl.PartVoice || part.ContentType == xbl.PartFeedItem {
+				media = &part
 				break
 			}
 		}
-		if voice == nil || m.IsDeleted {
+		if media == nil || m.IsDeleted {
 			continue
 		}
 		msgID := makeMessageID(conv.ConversationID, m.MessageID)
@@ -111,8 +112,13 @@ func (xc *XboxClient) fixVoiceInPortal(ctx context.Context, portal *bridgev2.Por
 			failed++
 			continue
 		}
-		converted := xc.convertVoice(ctx, portal, intent, voice, 0)
-		if converted.Content.MsgType != event.MsgAudio {
+		var converted *bridgev2.ConvertedMessagePart
+		if media.ContentType == xbl.PartVoice {
+			converted = xc.convertVoice(ctx, portal, intent, media, 0)
+		} else {
+			converted = xc.convertFeedItem(ctx, portal, intent, media, 0)
+		}
+		if converted.Content.URL == "" {
 			failed++
 			continue
 		}
@@ -121,24 +127,24 @@ func (xc *XboxClient) fixVoiceInPortal(ctx context.Context, portal *bridgev2.Por
 			MessageMeta: old,
 		})
 		if err != nil {
-			portal.Log.Warn().Err(err).Str("message_id", m.MessageID).Msg("fix-voice: failed to send audio event")
+			portal.Log.Warn().Err(err).Str("message_id", m.MessageID).Msg("fix-media: failed to send audio event")
 			failed++
 			continue
 		}
 		if _, err := intent.SendMessage(ctx, portal.MXID, event.EventRedaction, &event.Content{Parsed: &event.RedactionEventContent{
 			Redacts: old.MXID,
-			Reason:  "replaced by audio",
+			Reason:  "replaced by media",
 		}}, nil); err != nil {
-			portal.Log.Warn().Err(err).Stringer("old_event", old.MXID).Msg("fix-voice: failed to redact transcript event")
+			portal.Log.Warn().Err(err).Stringer("old_event", old.MXID).Msg("fix-media: failed to redact transcript event")
 		}
 		old.MXID = resp.EventID
 		if err := xc.Main.Bridge.DB.Message.Update(ctx, old); err != nil {
-			portal.Log.Warn().Err(err).Msg("fix-voice: failed to update message row")
+			portal.Log.Warn().Err(err).Msg("fix-media: failed to update message row")
 		}
 		fixed++
 	}
 	if fixed > 0 || failed > 0 {
-		portal.Log.Info().Int("fixed", fixed).Int("failed", failed).Msg(fmt.Sprintf("fix-voice finished for %s", portal.MXID))
+		portal.Log.Info().Int("fixed", fixed).Int("failed", failed).Msg(fmt.Sprintf("fix-media finished for %s", portal.MXID))
 	}
 	return
 }
