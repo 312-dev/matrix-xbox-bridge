@@ -354,8 +354,8 @@ func (xc *XboxClient) convertImage(ctx context.Context, portal *bridgev2.Portal,
 	return out
 }
 
-// convertVoice delivers the audio as m.audio with the transcript as the
-// caption, or the transcript alone when the audio cannot be fetched.
+// convertVoice delivers the audio as m.audio, or the transcript alone when
+// the audio cannot be fetched.
 func (xc *XboxClient) convertVoice(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, part *xbl.ContentPart, index int) *bridgev2.ConvertedMessagePart {
 	log := zerolog.Ctx(ctx)
 	// duration is in milliseconds on the wire.
@@ -363,13 +363,15 @@ func (xc *XboxClient) convertVoice(ctx context.Context, portal *bridgev2.Portal,
 	if part.Duration > 0 {
 		caption = fmt.Sprintf("Voice message (%.0fs)", part.Duration/1000)
 	}
-	if transcript, err := xc.Client.TranscribeVoice(ctx, part.VoiceAttachmentID); err == nil && transcript != "" {
-		caption += ": " + transcript
-	}
 	content := &event.MessageEventContent{MsgType: event.MsgText, Body: caption}
 	out := &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
 	if index > 0 {
 		out.ID = networkid.PartID(fmt.Sprintf("%d", index))
+	}
+	transcriptFallback := func() {
+		if transcript, err := xc.Client.TranscribeVoice(ctx, part.VoiceAttachmentID); err == nil && transcript != "" {
+			content.Body = caption + ": " + transcript
+		}
 	}
 	data, mime, probes, err := xc.Client.DownloadVoice(ctx, part.VoiceAttachmentID)
 	if err != nil {
@@ -379,6 +381,7 @@ func (xc *XboxClient) convertVoice(ctx context.Context, portal *bridgev2.Portal,
 			RawJSON("voice_part", rawPart).
 			Interface("probes", probes).
 			Msg("Failed to download voice message, sending transcript only")
+		transcriptFallback()
 		return out
 	}
 	if mime == "" || mime == "application/octet-stream" {
@@ -388,6 +391,7 @@ func (xc *XboxClient) convertVoice(ctx context.Context, portal *bridgev2.Portal,
 	url, file, err := intent.UploadMedia(ctx, portal.MXID, data, fileName, mime)
 	if err != nil {
 		log.Warn().Err(err).Msg("Failed to reupload voice message, sending transcript only")
+		transcriptFallback()
 		return out
 	}
 	log.Debug().Str("mime", mime).Int("size", len(data)).Msg("Bridged voice message audio")

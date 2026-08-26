@@ -72,7 +72,7 @@ func fnFixMedia(ce *commands.Event) {
 		failed += fl
 		skipped += s
 	}
-	ce.Reply("Re-bridged %d message(s) as media across %d room(s); %d could not be downloaded, %d were not bridged messages", fixed, len(portals), failed, skipped)
+	ce.Reply("Re-bridged %d message(s) as media across %d room(s); %d could not be downloaded, %d were already media or never bridged", fixed, len(portals), failed, skipped)
 }
 
 // fixMediaInPortal replaces each text-only voice or feed item message with a
@@ -108,6 +108,14 @@ func (xc *XboxClient) fixMediaInPortal(ctx context.Context, portal *bridgev2.Por
 			continue
 		}
 		old := parts[len(parts)-1]
+		// Already media from an earlier run: leave it alone.
+		if evt, err := xc.Main.Bridge.Bot.GetEvent(ctx, portal.MXID, old.MXID); err == nil && evt != nil {
+			_ = evt.Content.ParseRaw(evt.Type)
+			if c, ok := evt.Content.Parsed.(*event.MessageEventContent); ok && c.URL != "" {
+				skipped++
+				continue
+			}
+		}
 		intent, ok := portal.GetIntentFor(ctx, xc.senderFor(m.Sender), xc.UserLogin, bridgev2.RemoteEventMessage)
 		if !ok || intent == nil {
 			failed++
