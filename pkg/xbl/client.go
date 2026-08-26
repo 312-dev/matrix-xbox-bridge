@@ -528,9 +528,23 @@ func (f *FeedItem) LargestThumbnail() *Thumbnail {
 
 var feedLocatorRegex = regexp.MustCompile(`^(?:https?://)?(gameclipsmetadata|screenshotsmetadata)\.xboxlive\.com/users/xuid\((\d+)\)/scids/([0-9a-f-]+)/(clips|screenshots)/([0-9a-f-]+)$`)
 
-// ErrFeedItemGone means the clip or screenshot no longer exists on Xbox
-// (unsaved captures are removed after a while).
+// ErrFeedItemGone means the clip or screenshot was not in its owner's list.
+// Unsaved captures are removed after a while, but the list may also be
+// filtered by the owner's privacy settings, so FeedItemGoneError carries
+// what was listed for the caller to log.
 var ErrFeedItemGone = errors.New("xbl: feed item is no longer available")
+
+type FeedItemGoneError struct {
+	Locator string
+	Listed  int
+	Sample  []string
+}
+
+func (e *FeedItemGoneError) Error() string {
+	return fmt.Sprintf("%v (owner list had %d items, e.g. %v)", ErrFeedItemGone, e.Listed, e.Sample)
+}
+
+func (e *FeedItemGoneError) Is(target error) bool { return target == ErrFeedItemGone }
 
 type feedListResponse struct {
 	GameClips   []FeedItem `json:"gameClips"`
@@ -551,6 +565,8 @@ func (c *Client) GetFeedItem(ctx context.Context, locator string) (*FeedItem, er
 	host, xuid, kind, itemID := m[1], m[2], m[4], m[5]
 	base := fmt.Sprintf("https://%s.xboxlive.com/users/xuid(%s)/%s?maxItems=100", host, xuid, kind)
 	token := ""
+	listed := 0
+	var sample []string
 	for page := 0; page < 10; page++ {
 		u := base
 		if token != "" {
@@ -566,10 +582,14 @@ func (c *Client) GetFeedItem(ctx context.Context, locator string) (*FeedItem, er
 			items = resp.Screenshots
 			itemKind = "screenshot"
 		}
+		listed += len(items)
 		for i := range items {
 			items[i].ID = items[i].GameClipID
 			if items[i].ID == "" {
 				items[i].ID = items[i].ScreenshotID
+			}
+			if len(sample) < 3 {
+				sample = append(sample, items[i].ID)
 			}
 			if strings.EqualFold(items[i].ID, itemID) {
 				items[i].Kind = itemKind
@@ -581,7 +601,7 @@ func (c *Client) GetFeedItem(ctx context.Context, locator string) (*FeedItem, er
 		}
 		token = resp.PagingInfo.ContinuationToken
 	}
-	return nil, ErrFeedItemGone
+	return nil, &FeedItemGoneError{Locator: locator, Listed: listed, Sample: sample}
 }
 
 // DownloadMedia fetches a rendition or thumbnail; these are signed CDN URLs

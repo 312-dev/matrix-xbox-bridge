@@ -423,6 +423,7 @@ func (xc *XboxClient) convertFeedItem(ctx context.Context, portal *bridgev2.Port
 	}
 	item, err := xc.Client.GetFeedItem(ctx, part.Locator)
 	if errors.Is(err, xbl.ErrFeedItemGone) {
+		log.Info().Err(err).Str("locator", part.Locator).Msg("Feed item not in owner's list")
 		kind := "Game clip"
 		if strings.Contains(part.Locator, "screenshots") {
 			kind = "Screenshot"
