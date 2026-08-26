@@ -374,18 +374,20 @@ type voiceProbeSpec struct {
 	Contract string
 }
 
+// fileType is the parameter the route recognises (aac answers a JSON
+// errorCode rather than a bare 400); the values are the ones the upload
+// endpoint accepts.
 var voiceProbeSpecs = []voiceProbeSpec{
-	{"", "audio/aac", "2"},
-	{"", "audio/mp4", "2"},
-	{"", "audio/*", "2"},
-	{"?format=aac", "*/*", "2"},
-	{"?format=silk", "*/*", "2"},
-	{"?format=wav", "*/*", "2"},
+	{"?fileType=silk", "*/*", "2"},
+	{"?fileType=wav", "*/*", "2"},
 	{"?fileType=aac", "*/*", "2"},
-	{"?type=aac", "*/*", "2"},
-	{"", "*/*", "1"},
-	{"", "*/*", "3"},
-	{"?format=aac", "audio/aac", "1"},
+	{"?fileType=m4a", "*/*", "2"},
+	{"?fileType=mp4", "*/*", "2"},
+	{"?fileType=ogg", "*/*", "2"},
+	{"?fileType=opus", "*/*", "2"},
+	{"?fileType=mp3", "*/*", "2"},
+	{"?fileType=silk", "*/*", "1"},
+	{"?fileType=silk", "*/*", "3"},
 }
 
 // VoiceProbe records one attempt so the caller can log what the service said.
@@ -535,14 +537,18 @@ func (c *Client) GetFeedItem(ctx context.Context, locator string) (*FeedItem, er
 	if !strings.Contains(target, "://") {
 		target = "https://" + target
 	}
+	var body json.RawMessage
+	if err := c.request(ctx, http.MethodGet, target, "1", nil, &body); err != nil {
+		return nil, err
+	}
 	var raw struct {
 		GameClip    *FeedItem  `json:"gameClip"`
 		Screenshot  *FeedItem  `json:"screenshot"`
 		GameClips   []FeedItem `json:"gameClips"`
 		Screenshots []FeedItem `json:"screenshots"`
 	}
-	if err := c.request(ctx, http.MethodGet, target, "1", nil, &raw); err != nil {
-		return nil, err
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("xbl: feed item at %s: %w: %s", locator, err, truncate(body))
 	}
 	switch {
 	case raw.GameClip != nil:
@@ -558,7 +564,7 @@ func (c *Client) GetFeedItem(ctx context.Context, locator string) (*FeedItem, er
 		raw.Screenshots[0].Kind = "screenshot"
 		return &raw.Screenshots[0], nil
 	}
-	return nil, fmt.Errorf("xbl: feed item at %s has no clip or screenshot", locator)
+	return nil, fmt.Errorf("xbl: feed item at %s has no clip or screenshot: %s", locator, truncate(body))
 }
 
 // DownloadMedia fetches a rendition or thumbnail; these are signed CDN URLs
