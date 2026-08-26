@@ -108,12 +108,16 @@ func (xc *XboxClient) fixMediaInPortal(ctx context.Context, portal *bridgev2.Por
 			continue
 		}
 		old := parts[len(parts)-1]
-		// Already media from an earlier run: leave it alone.
+		// Already media from an earlier run: leave it alone, unless it is a
+		// voice message whose caption still carries a transcript ("Voice
+		// message (5s): ..."), which the audio-only conversion replaces.
 		if evt, err := xc.Main.Bridge.Bot.GetEvent(ctx, portal.MXID, old.MXID); err == nil && evt != nil {
 			_ = evt.Content.ParseRaw(evt.Type)
 			if c, ok := evt.Content.Parsed.(*event.MessageEventContent); ok && c.URL != "" {
-				skipped++
-				continue
+				if media.ContentType != xbl.PartVoice || !strings.Contains(c.Body, ": ") {
+					skipped++
+					continue
+				}
 			}
 		}
 		intent, ok := portal.GetIntentFor(ctx, xc.senderFor(m.Sender), xc.UserLogin, bridgev2.RemoteEventMessage)
