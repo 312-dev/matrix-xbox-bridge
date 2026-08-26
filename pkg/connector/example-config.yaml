@@ -1,0 +1,30 @@
+# Microsoft Entra application used for the "azure" login flow. Register one at
+# https://portal.azure.com -> App registrations -> New registration, choose
+# "Personal Microsoft accounts only", add a "Mobile and desktop applications"
+# platform with the redirect URI below, and no API permissions are needed
+# (the Xboxlive.signin and Xboxlive.offline_access scopes are requested at
+# login time). Leave client_secret empty for a public client.
+azure:
+    client_id: ""
+    client_secret: ""
+    redirect_uri: https://login.live.com/oauth20_desktop.srf
+# Allow the "device" login flow, which uses the first-party Xbox app client id
+# and the device-code prompt at microsoft.com/link. It needs no app
+# registration, but it impersonates Microsoft's own app rather than one you
+# registered, so it is off by default.
+allow_first_party_login: false
+# Displayname template for Xbox players. Available variables:
+#  .Gamertag - classic gamertag
+#  .ModernGamertag / .Suffix - modern gamertag and its numeric suffix
+#  .XUID
+displayname_template: '{{ if .Suffix }}{{ .ModernGamertag }}#{{ .Suffix }}{{ else }}{{ .Gamertag }}{{ end }}'
+# How often to re-read the inbox as a safety net for the realtime socket.
+# The official app polls no faster than this; do not set it below 60.
+sync_interval_seconds: 300
+# Messages to fetch per conversation when a room is first created.
+backfill_limit: 50
+# Cap on outbound messages. Messages beyond this rate wait in the bridge
+# rather than being dropped.
+sends_per_minute: 30
+# Bridge notices from the Xbox system sender (Game Pass announcements etc).
+bridge_system_messages: false

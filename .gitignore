@@ -1,0 +1,7 @@
+*.yaml
+!example-config.yaml
+*.db
+*.log
+*.log.gz
+/matrix-xbox-bridge
+/data

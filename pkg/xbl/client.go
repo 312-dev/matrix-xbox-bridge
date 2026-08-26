@@ -1,0 +1,468 @@
+// matrix-xbox-bridge - A Matrix-Xbox Live messaging puppeting bridge.
+// Copyright (C) 2026 Grayson Adams
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU Affero General Public License for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+package xbl
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"golang.org/x/time/rate"
+)
+
+const (
+	messagingBase = "https://xblmessaging.xboxlive.com/network/xbox/users/me"
+	profileBase   = "https://profile.xboxlive.com/users"
+	chatBase      = "https://chat.xboxlive.com/users"
+
+	// Xbox rejects longer texts; xbox-webapi-python enforces the same cap.
+	MaxTextLength = 256
+)
+
+// ResponseError is any non-2xx from an Xbox service.
+type ResponseError struct {
+	Status int
+	URL    string
+	Body   string
+}
+
+func (e *ResponseError) Error() string {
+	return fmt.Sprintf("xbl: %s: HTTP %d: %s", e.URL, e.Status, e.Body)
+}
+
+func IsStatus(err error, status int) bool {
+	var re *ResponseError
+	return errors.As(err, &re) && re.Status == status
+}
+
+// Client talks to the Xbox Live REST services for one account.
+type Client struct {
+	Auth *Authenticator
+	http *http.Client
+	// Shared with the chat websocket; the service expects it to increase.
+	seq atomic.Int64
+	// Outbound sends are throttled so a runaway Matrix room can never turn
+	// the bridge into a spam source. Reads are not limited.
+	sendLimiter *rate.Limiter
+}
+
+func NewClient(httpClient *http.Client, auth *Authenticator, sendsPerMinute int) *Client {
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 60 * time.Second}
+	}
+	if sendsPerMinute <= 0 {
+		sendsPerMinute = 30
+	}
+	return &Client{
+		Auth:        auth,
+		http:        httpClient,
+		sendLimiter: rate.NewLimiter(rate.Every(time.Minute/time.Duration(sendsPerMinute)), 3),
+	}
+}
+
+func (c *Client) XUID() string { return c.Auth.Tokens().XUID }
+
+func (c *Client) nextSeq() int64 { return c.seq.Add(1) - 1 }
+
+func (c *Client) request(ctx context.Context, method, endpoint, contract string, body any, out any) error {
+	var payload []byte
+	if body != nil {
+		var err error
+		payload, err = json.Marshal(body)
+		if err != nil {
+			return err
+		}
+	}
+	do := func() (int, error) {
+		auth, err := c.Auth.Header(ctx)
+		if err != nil {
+			return 0, err
+		}
+		var reader io.Reader
+		if payload != nil {
+			reader = bytes.NewReader(payload)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, endpoint, reader)
+		if err != nil {
+			return 0, err
+		}
+		req.Header.Set("Authorization", auth)
+		req.Header.Set("x-xbl-contract-version", contract)
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("Accept-Language", "en-US")
+		req.Header.Set("x-xbl-clientseqnum", strconv.FormatInt(c.nextSeq(), 10))
+		if payload != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		res, err := c.http.Do(req)
+		if err != nil {
+			return 0, err
+		}
+		defer res.Body.Close()
+		resBody, _ := io.ReadAll(io.LimitReader(res.Body, 8<<20))
+		if res.StatusCode/100 != 2 {
+			return res.StatusCode, &ResponseError{Status: res.StatusCode, URL: endpoint, Body: truncate(resBody)}
+		}
+		if out != nil && len(bytes.TrimSpace(resBody)) > 0 {
+			if err := json.Unmarshal(resBody, out); err != nil {
+				return res.StatusCode, fmt.Errorf("xbl: decode %s: %w", endpoint, err)
+			}
+		}
+		return res.StatusCode, nil
+	}
+	status, err := do()
+	if status == http.StatusUnauthorized {
+		// The XSTS token can be revoked before NotAfter (password change,
+		// sign-out everywhere). One re-mint, then give up.
+		c.Auth.ForceRefresh()
+		_, err = do()
+	}
+	return err
+}
+
+// ---- inbox and conversations ----
+
+func (c *Client) GetInbox(ctx context.Context) (*Inbox, error) {
+	var inbox Inbox
+	err := c.request(ctx, http.MethodGet, messagingBase+"/inbox/primary", "2", nil, &inbox)
+	return &inbox, err
+}
+
+func (c *Client) GetConversation(ctx context.Context, convType, convID string, maxItems int) (*Conversation, error) {
+	if maxItems <= 0 {
+		maxItems = 100
+	}
+	var conv Conversation
+	u := fmt.Sprintf("%s/conversations/%s/%s?maxItems=%d", messagingBase, convType, url.PathEscape(convID), maxItems)
+	err := c.request(ctx, http.MethodGet, u, "2", nil, &conv)
+	return &conv, err
+}
+
+// GetConversationWithUser returns the 1:1 conversation with a xuid. The id
+// is deterministic, so this works even before any message has been sent.
+func (c *Client) GetConversationWithUser(ctx context.Context, xuid string, maxItems int) (*Conversation, error) {
+	if maxItems <= 0 {
+		maxItems = 100
+	}
+	var conv Conversation
+	u := fmt.Sprintf("%s/conversations/users/xuid(%s)?maxItems=%d", messagingBase, xuid, maxItems)
+	err := c.request(ctx, http.MethodGet, u, "1", nil, &conv)
+	return &conv, err
+}
+
+func (c *Client) GetGroups(ctx context.Context) ([]Group, error) {
+	var resp struct {
+		Groups []Group `json:"groups"`
+	}
+	err := c.request(ctx, http.MethodGet, messagingBase+"/groups", "1", nil, &resp)
+	return resp.Groups, err
+}
+
+func (c *Client) GetGroup(ctx context.Context, groupID string) (*Group, error) {
+	var resp struct {
+		Group Group `json:"group"`
+	}
+	err := c.request(ctx, http.MethodGet, messagingBase+"/groups/"+url.PathEscape(groupID)+"/summary", "1", nil, &resp)
+	return &resp.Group, err
+}
+
+// ---- sending ----
+
+var urlRegex = regexp.MustCompile(`(?i)\b(?:https?://|www\.)[^\s<>"']+`)
+
+// TextParts splits a message the way the official client does: URLs become
+// weblink parts, everything else stays text.
+func TextParts(text string) []ContentPart {
+	var parts []ContentPart
+	last := 0
+	for _, loc := range urlRegex.FindAllStringIndex(text, -1) {
+		if loc[0] > last {
+			parts = append(parts, ContentPart{ContentType: PartText, Version: 0, Text: text[last:loc[0]]})
+		}
+		parts = append(parts, ContentPart{ContentType: PartWeblink, Version: 1, Text: text[loc[0]:loc[1]]})
+		last = loc[1]
+	}
+	if last < len(text) {
+		parts = append(parts, ContentPart{ContentType: PartText, Version: 0, Text: text[last:]})
+	}
+	return parts
+}
+
+func (c *Client) waitSend(ctx context.Context) error {
+	return c.sendLimiter.Wait(ctx)
+}
+
+func (c *Client) SendToUser(ctx context.Context, xuid string, parts []ContentPart) (*SendResponse, error) {
+	if err := c.waitSend(ctx); err != nil {
+		return nil, err
+	}
+	var resp SendResponse
+	u := fmt.Sprintf("%s/conversations/users/xuid(%s)", messagingBase, xuid)
+	err := c.request(ctx, http.MethodPost, u, "1", map[string]any{"parts": parts}, &resp)
+	return &resp, err
+}
+
+func (c *Client) SendToGroup(ctx context.Context, groupID, channelID string, parts []ContentPart) (*SendResponse, error) {
+	if err := c.waitSend(ctx); err != nil {
+		return nil, err
+	}
+	if channelID == "" {
+		channelID = "0"
+	}
+	var resp SendResponse
+	u := fmt.Sprintf("%s/groups/%s/channels/%s/messages", messagingBase, url.PathEscape(groupID), channelID)
+	err := c.request(ctx, http.MethodPost, u, "2", map[string]any{"parts": parts}, &resp)
+	return &resp, err
+}
+
+// UploadAttachment pushes raw bytes to the attachment store and returns the
+// image part to send. fileType is png, jpg or gif.
+func (c *Client) UploadAttachment(ctx context.Context, fileType string, data []byte, width, height int) (*ContentPart, error) {
+	var slot UploadSlot
+	if err := c.request(ctx, http.MethodGet, messagingBase+"/upload/"+fileType, "2", nil, &slot); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, slot.UploadURI, bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("x-ms-blob-type", "BlockBlob")
+	req.Header.Set("x-xbl-contract-version", "3")
+	req.Header.Set("Content-Type", "application/octet-stream")
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		body, _ := io.ReadAll(io.LimitReader(res.Body, 4096))
+		return nil, &ResponseError{Status: res.StatusCode, URL: "attachment upload", Body: truncate(body)}
+	}
+	if width == 0 || height == 0 {
+		// The official client sends a fixed size and the service accepts it.
+		width, height = 88, 88
+	}
+	return &ContentPart{
+		ContentType:  PartImage,
+		Version:      0,
+		AttachmentID: slot.AttachmentID,
+		FileType:     fileType,
+		SizeInBytes:  int64(len(data)),
+		Hash:         res.Header.Get("Content-MD5"),
+		Width:        width,
+		Height:       height,
+	}, nil
+}
+
+// DownloadAttachment fetches an image part. downloadUri is a signed blob URL
+// in every observed payload, but fall back to an authenticated GET if the
+// unauthenticated one is refused.
+func (c *Client) DownloadAttachment(ctx context.Context, downloadURI string) ([]byte, string, error) {
+	get := func(withAuth bool) ([]byte, string, int, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, downloadURI, nil)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		if withAuth {
+			auth, err := c.Auth.Header(ctx)
+			if err != nil {
+				return nil, "", 0, err
+			}
+			req.Header.Set("Authorization", auth)
+			req.Header.Set("x-xbl-contract-version", "2")
+		}
+		res, err := c.http.Do(req)
+		if err != nil {
+			return nil, "", 0, err
+		}
+		defer res.Body.Close()
+		if res.StatusCode/100 != 2 {
+			return nil, "", res.StatusCode, nil
+		}
+		data, err := io.ReadAll(io.LimitReader(res.Body, 50<<20))
+		return data, res.Header.Get("Content-Type"), res.StatusCode, err
+	}
+	data, mime, status, err := get(false)
+	if err != nil {
+		return nil, "", err
+	}
+	if status/100 != 2 {
+		data, mime, status, err = get(true)
+		if err != nil {
+			return nil, "", err
+		}
+		if status/100 != 2 {
+			return nil, "", &ResponseError{Status: status, URL: "attachment download"}
+		}
+	}
+	return data, mime, nil
+}
+
+func (c *Client) TranscribeVoice(ctx context.Context, voiceAttachmentID string) (string, error) {
+	var resp struct {
+		Transcription string `json:"transcription"`
+	}
+	u := "https://attachments.xboxlive.com/attachments/" + url.PathEscape(voiceAttachmentID) + "/transcribe"
+	err := c.request(ctx, http.MethodGet, u, "2", nil, &resp)
+	return resp.Transcription, err
+}
+
+// ---- horizons and deletes ----
+
+func (c *Client) SetHorizons(ctx context.Context, updates []HorizonUpdate) error {
+	return c.request(ctx, http.MethodPut, messagingBase+"/conversations/horizon", "2",
+		map[string]any{"conversations": updates}, nil)
+}
+
+func (c *Client) MarkRead(ctx context.Context, convType, convID, upToMessageID string) error {
+	return c.SetHorizons(ctx, []HorizonUpdate{{
+		ConversationID: convID, ConversationType: convType, HorizonType: "Read", Horizon: upToMessageID,
+	}})
+}
+
+func (c *Client) DeleteConversation(ctx context.Context, convType, convID, upToMessageID string) error {
+	return c.SetHorizons(ctx, []HorizonUpdate{{
+		ConversationID: convID, ConversationType: convType, HorizonType: "Delete", Horizon: upToMessageID,
+	}})
+}
+
+func (c *Client) DeleteMessage(ctx context.Context, convID, messageID string) error {
+	u := fmt.Sprintf("%s/conversations/%s/messages/%s", messagingBase, url.PathEscape(convID), url.PathEscape(messageID))
+	return c.request(ctx, http.MethodDelete, u, "1", nil, nil)
+}
+
+// ---- profiles ----
+
+var profileSettings = []string{"Gamertag", "ModernGamertag", "ModernGamertagSuffix", "GameDisplayPicRaw"}
+
+type profileResponse struct {
+	ProfileUsers []struct {
+		ID       string `json:"id"`
+		Settings []struct {
+			ID    string `json:"id"`
+			Value string `json:"value"`
+		} `json:"settings"`
+	} `json:"profileUsers"`
+}
+
+func (r *profileResponse) profiles() map[string]*Profile {
+	out := make(map[string]*Profile, len(r.ProfileUsers))
+	for _, u := range r.ProfileUsers {
+		p := &Profile{XUID: u.ID}
+		for _, s := range u.Settings {
+			switch s.ID {
+			case "Gamertag":
+				p.Gamertag = s.Value
+			case "ModernGamertag":
+				p.ModernGamertag = s.Value
+			case "ModernGamertagSuffix":
+				p.Suffix = s.Value
+			case "GameDisplayPicRaw":
+				p.DisplayPicRaw = s.Value
+			}
+		}
+		out[u.ID] = p
+	}
+	return out
+}
+
+// GetProfiles looks up many xuids at once. Missing xuids are simply absent
+// from the result (privacy settings or deleted accounts).
+func (c *Client) GetProfiles(ctx context.Context, xuids []string) (map[string]*Profile, error) {
+	if len(xuids) == 0 {
+		return map[string]*Profile{}, nil
+	}
+	var resp profileResponse
+	err := c.request(ctx, http.MethodPost, profileBase+"/batch/profile/settings", "3", map[string]any{
+		"settings": profileSettings,
+		"userIds":  xuids,
+	}, &resp)
+	if err != nil {
+		return nil, err
+	}
+	return resp.profiles(), nil
+}
+
+func (c *Client) GetProfile(ctx context.Context, xuid string) (*Profile, error) {
+	profiles, err := c.GetProfiles(ctx, []string{xuid})
+	if err != nil {
+		return nil, err
+	}
+	p, ok := profiles[xuid]
+	if !ok {
+		return nil, fmt.Errorf("xbl: no profile for xuid %s", xuid)
+	}
+	return p, nil
+}
+
+// LookupGamertag resolves a gamertag (classic or modern "name#1234") to a
+// profile. The service matches modern gamertags without the suffix too.
+func (c *Client) LookupGamertag(ctx context.Context, gamertag string) (*Profile, error) {
+	gamertag = strings.TrimSpace(gamertag)
+	var resp profileResponse
+	u := fmt.Sprintf("%s/gt(%s)/profile/settings?settings=%s", profileBase, url.PathEscape(gamertag), strings.Join(profileSettings, ","))
+	if err := c.request(ctx, http.MethodGet, u, "3", nil, &resp); err != nil {
+		return nil, err
+	}
+	for _, p := range resp.profiles() {
+		return p, nil
+	}
+	return nil, fmt.Errorf("xbl: no player named %q", gamertag)
+}
+
+// DownloadImage fetches a profile picture or group image (public CDN URLs).
+func (c *Client) DownloadImage(ctx context.Context, imageURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, imageURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode/100 != 2 {
+		return nil, &ResponseError{Status: res.StatusCode, URL: imageURL}
+	}
+	return io.ReadAll(io.LimitReader(res.Body, 10<<20))
+}
+
+// ---- chat websocket auth ----
+
+func (c *Client) GetChatAuthKey(ctx context.Context) (string, error) {
+	var resp struct {
+		AuthKey string `json:"AuthKey"`
+	}
+	u := fmt.Sprintf("%s/xuid(%s)/chat/auth", chatBase, c.XUID())
+	if err := c.request(ctx, http.MethodGet, u, "2", nil, &resp); err != nil {
+		return "", err
+	}
+	if resp.AuthKey == "" {
+		return "", errors.New("xbl: chat auth returned no AuthKey")
+	}
+	return resp.AuthKey, nil
+}
