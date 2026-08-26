@@ -22,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -194,9 +195,13 @@ func (xc *XboxClient) FetchMessages(ctx context.Context, params bridgev2.FetchMe
 	if err != nil {
 		return nil, err
 	}
-	// The service returns newest first; the bridge wants oldest first.
+	// The bridge wants oldest first. The service's own order is not stable
+	// across endpoints, so sort rather than assume a direction.
+	sort.SliceStable(conv.Messages, func(i, j int) bool {
+		return conv.Messages[i].Timestamp.Time.Before(conv.Messages[j].Timestamp.Time)
+	})
 	messages := make([]*bridgev2.BackfillMessage, 0, len(conv.Messages))
-	for i := len(conv.Messages) - 1; i >= 0; i-- {
+	for i := range conv.Messages {
 		m := &conv.Messages[i]
 		if m.Type != xbl.MessageTypeContent {
 			continue
