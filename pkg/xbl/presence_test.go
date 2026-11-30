@@ -42,7 +42,7 @@ func TestGetPresence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || got["2"] != PresenceOnline || got["3"] != PresenceAway || got["4"] != PresenceOffline {
+	if len(got) != 3 || got["2"].State != PresenceOnline || got["3"].State != PresenceAway || got["4"].State != PresenceOffline {
 		t.Errorf("got %v", got)
 	}
 }
@@ -66,5 +66,24 @@ func TestGetPresenceBatches(t *testing.T) {
 	}
 	if len(sizes) != 2 || sizes[0] != 1100 || sizes[1] != 1 {
 		t.Errorf("batches %v", sizes)
+	}
+}
+
+func TestPresenceTitle(t *testing.T) {
+	for _, tc := range []struct{ name, titles, want string }{
+		{"game", `{"name":"Halo Infinite","state":"Active","placement":"Full"}`, "Halo Infinite"},
+		{"dashboard behind a game", `{"name":"Home","state":"Active","placement":"Full"},{"name":"Halo","state":"Active","placement":"Full"}`, "Halo"},
+		{"dashboard", `{"name":"Home","state":"Active","placement":"Full"}`, ""},
+		{"background", `{"name":"Halo","state":"Active","placement":"Background"}`, ""},
+		{"inactive", `{"name":"Halo","state":"Inactive","placement":"Full"}`, ""},
+		{"whitespace", `{"name":" Halo\n 3 ","state":"active"}`, "Halo 3"},
+	} {
+		var r presenceRecord
+		if err := json.Unmarshal([]byte(`{"devices":[{"titles":[`+tc.titles+`]}]}`), &r); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.title(); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
 	}
 }

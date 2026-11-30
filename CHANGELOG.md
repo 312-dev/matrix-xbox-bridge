@@ -1,7 +1,7 @@
 # Unreleased
 
 * Online, away and offline status of the other player in 1:1 rooms, as Matrix
-  presence (`presence_interval_seconds`, 0 to turn off).
+  presence with the game they are in as its status message (`presence_interval_seconds`, 0 to turn off).
 
 # v0.2.0
 

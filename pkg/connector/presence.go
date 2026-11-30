@@ -43,41 +43,42 @@ const (
 // presenceTracker mirrors Xbox presence onto ghosts.
 type presenceTracker struct {
 	contacts func(ctx context.Context) ([]string, error)
-	fetch    func(ctx context.Context, xuids []string) (map[string]xbl.PresenceState, error)
-	set      func(ctx context.Context, xuid string, presence event.Presence) error
+	fetch    func(ctx context.Context, xuids []string) (map[string]xbl.Presence, error)
+	set      func(ctx context.Context, xuid string, presence mautrix.ReqPresence) error
 
 	// What was last reported for each contact.
-	states   map[string]event.Presence
+	states   map[string]mautrix.ReqPresence
 	failures int
 }
 
-func matrixPresence(state xbl.PresenceState) event.Presence {
-	switch state {
+// matrixPresence carries the title a player is in as the status message.
+func matrixPresence(p xbl.Presence) mautrix.ReqPresence {
+	switch p.State {
 	case xbl.PresenceOnline:
-		return event.PresenceOnline
+		return mautrix.ReqPresence{Presence: event.PresenceOnline, StatusMsg: p.Title}
 	case xbl.PresenceAway:
-		return event.PresenceUnavailable
+		return mautrix.ReqPresence{Presence: event.PresenceUnavailable}
 	default:
-		return event.PresenceOffline
+		return mautrix.ReqPresence{Presence: event.PresenceOffline}
 	}
 }
 
 // apply takes the outcome of a poll and sends what changed. A contact Xbox
 // did not answer for has no presence: they are set offline if an earlier
 // poll said otherwise and left alone if not.
-func (pt *presenceTracker) apply(ctx context.Context, next map[string]event.Presence, err error) {
+func (pt *presenceTracker) apply(ctx context.Context, next map[string]mautrix.ReqPresence, err error) {
 	if err != nil {
 		pt.failures++
 		if pt.failures < maxPresenceFailures {
 			return
 		}
-		next = map[string]event.Presence{}
+		next = map[string]mautrix.ReqPresence{}
 	} else {
 		pt.failures = 0
 	}
 	for xuid, old := range pt.states {
-		if _, known := next[xuid]; !known && old != event.PresenceOffline {
-			pt.send(ctx, xuid, event.PresenceOffline)
+		if _, known := next[xuid]; !known && old.Presence != event.PresenceOffline {
+			pt.send(ctx, xuid, mautrix.ReqPresence{Presence: event.PresenceOffline})
 		}
 	}
 	for xuid, state := range next {
@@ -88,12 +89,12 @@ func (pt *presenceTracker) apply(ctx context.Context, next map[string]event.Pres
 	pt.states = next
 }
 
-func (pt *presenceTracker) fetchStates(ctx context.Context) (map[string]event.Presence, error) {
+func (pt *presenceTracker) fetchStates(ctx context.Context) (map[string]mautrix.ReqPresence, error) {
 	xuids, err := pt.contacts(ctx)
 	if err != nil {
 		return nil, err
 	}
-	states := make(map[string]event.Presence, len(xuids))
+	states := make(map[string]mautrix.ReqPresence, len(xuids))
 	if len(xuids) == 0 {
 		return states, nil
 	}
@@ -107,16 +108,17 @@ func (pt *presenceTracker) fetchStates(ctx context.Context) (map[string]event.Pr
 	return states, nil
 }
 
-// refresh repeats the state of everyone who is not offline.
+// refresh repeats the state of everyone who is not offline, with the status
+// message: an update without one clears it.
 func (pt *presenceTracker) refresh(ctx context.Context) {
 	for xuid, state := range pt.states {
-		if state != event.PresenceOffline {
+		if state.Presence != event.PresenceOffline {
 			pt.send(ctx, xuid, state)
 		}
 	}
 }
 
-func (pt *presenceTracker) send(ctx context.Context, xuid string, state event.Presence) {
+func (pt *presenceTracker) send(ctx context.Context, xuid string, state mautrix.ReqPresence) {
 	if err := pt.set(ctx, xuid, state); err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to set ghost presence")
 	}
@@ -136,7 +138,7 @@ func (xc *XboxClient) runPresence(ctx context.Context) {
 		set:      xc.setGhostPresence,
 	}
 	type result struct {
-		states map[string]event.Presence
+		states map[string]mautrix.ReqPresence
 		err    error
 	}
 	// Xbox is asked on its own goroutine: a slow answer must not hold up the
@@ -175,7 +177,7 @@ func (xc *XboxClient) runPresence(ctx context.Context) {
 			}
 			counts := map[event.Presence]int{}
 			for _, state := range res.states {
-				counts[state]++
+				counts[state.Presence]++
 			}
 			log.Debug().
 				Int("online", counts[event.PresenceOnline]).
@@ -207,7 +209,7 @@ func (xc *XboxClient) presenceContacts(ctx context.Context) ([]string, error) {
 	return xuids, nil
 }
 
-func (xc *XboxClient) setGhostPresence(ctx context.Context, xuid string, presence event.Presence) error {
+func (xc *XboxClient) setGhostPresence(ctx context.Context, xuid string, presence mautrix.ReqPresence) error {
 	ghost, err := xc.Main.Bridge.GetExistingGhostByID(ctx, makeUserID(xuid))
 	if err != nil || ghost == nil {
 		return err
@@ -216,5 +218,5 @@ func (xc *XboxClient) setGhostPresence(ctx context.Context, xuid string, presenc
 	if !ok {
 		return fmt.Errorf("unexpected intent type %T", ghost.Intent)
 	}
-	return intent.Matrix.SetPresence(ctx, mautrix.ReqPresence{Presence: presence})
+	return intent.Matrix.SetPresence(ctx, presence)
 }

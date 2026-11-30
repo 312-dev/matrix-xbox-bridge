@@ -38,29 +38,70 @@ const (
 	PresenceOffline PresenceState = "offline"
 )
 
-type presenceRecord struct {
-	XUID  string `json:"xuid"`
-	State string `json:"state"`
+// Presence is what Xbox says a player is doing.
+type Presence struct {
+	State PresenceState
+	// Title is the name of the title in the foreground of an online player,
+	// empty on the dashboard.
+	Title string
 }
 
-// GetPresence returns the state of each player. A player Xbox does not
+type presenceRecord struct {
+	XUID    string           `json:"xuid"`
+	State   string           `json:"state"`
+	Devices []presenceDevice `json:"devices"`
+}
+
+type presenceDevice struct {
+	Titles []presenceTitle `json:"titles"`
+}
+
+type presenceTitle struct {
+	Name      string `json:"name"`
+	State     string `json:"state"`
+	Placement string `json:"placement"`
+}
+
+// shellTitles are the names Xbox reports for its own dashboard and apps
+// rather than something being played.
+var shellTitles = map[string]bool{"": true, "home": true, "online": true, "xbox": true, "xbox app": true, "xbox guide": true}
+
+// title is the name of the first active title in the foreground.
+func (r *presenceRecord) title() string {
+	for _, device := range r.Devices {
+		for _, t := range device.Titles {
+			name := strings.Join(strings.Fields(t.Name), " ")
+			if strings.EqualFold(t.State, "active") &&
+				!strings.EqualFold(t.Placement, "background") &&
+				!strings.EqualFold(t.Placement, "snapped") &&
+				!shellTitles[strings.ToLower(name)] {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// GetPresence returns the presence of each player. A player Xbox does not
 // answer for, or answers for with an unknown state, is left out. A player
 // who appears offline is reported as offline.
-func (c *Client) GetPresence(ctx context.Context, xuids []string) (map[string]PresenceState, error) {
-	out := make(map[string]PresenceState, len(xuids))
+func (c *Client) GetPresence(ctx context.Context, xuids []string) (map[string]Presence, error) {
+	out := make(map[string]Presence, len(xuids))
 	for chunk := range slices.Chunk(xuids, presenceBatchSize) {
 		var records []presenceRecord
 		err := c.request(ctx, http.MethodPost, presenceBase+"/batch", "3", map[string]any{
 			"users": chunk,
-			"level": "user",
+			"level": "title",
 		}, &records)
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range records {
 			switch state := PresenceState(strings.ToLower(r.State)); state {
-			case PresenceOnline, PresenceAway, PresenceOffline:
-				out[r.XUID] = state
+			case PresenceOnline:
+				out[r.XUID] = Presence{State: state, Title: r.title()}
+			case PresenceAway, PresenceOffline:
+				out[r.XUID] = Presence{State: state}
 			}
 		}
 	}
