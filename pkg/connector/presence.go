@@ -23,7 +23,9 @@ import (
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/matrix"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
 	"github.com/312-dev/matrix-xbox-bridge/pkg/xbl"
@@ -188,25 +190,36 @@ func (xc *XboxClient) runPresence(ctx context.Context) {
 	}
 }
 
-// presenceContacts lists the other player of every 1:1 room of this login.
+// presenceContacts lists the other players in every room of this login.
 func (xc *XboxClient) presenceContacts(ctx context.Context) ([]string, error) {
 	portals, err := xc.Main.Bridge.DB.Portal.GetAllWithMXID(ctx)
 	if err != nil {
 		return nil, err
 	}
+	return playersIn(portals, xc.UserLogin.ID, xc.XUID), nil
+}
+
+func playersIn(portals []*database.Portal, login networkid.UserLoginID, self string) []string {
 	var xuids []string
-	seen := map[string]bool{xc.XUID: true, xbl.SystemXUID: true, "": true}
-	for _, portal := range portals {
-		if portal.Receiver != xc.UserLogin.ID {
-			continue
-		}
-		xuid := string(portal.OtherUserID)
+	seen := map[string]bool{self: true, xbl.SystemXUID: true, "": true}
+	add := func(xuid string) {
 		if !seen[xuid] {
 			seen[xuid] = true
 			xuids = append(xuids, xuid)
 		}
 	}
-	return xuids, nil
+	for _, portal := range portals {
+		if portal.Receiver != login {
+			continue
+		}
+		add(string(portal.OtherUserID))
+		if meta, ok := portal.Metadata.(*PortalMetadata); ok {
+			for _, xuid := range meta.Participants {
+				add(xuid)
+			}
+		}
+	}
+	return xuids
 }
 
 func (xc *XboxClient) setGhostPresence(ctx context.Context, xuid string, presence mautrix.ReqPresence) error {

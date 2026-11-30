@@ -17,7 +17,7 @@ Works for text, links, images and voice-message transcripts in both
 directions of 1:1 and group chats. Not supported by the Xbox side: edits,
 reactions, replies, typing indicators, creating groups. Read receipts are
 bridged both ways (Matrix read markers set the Xbox read horizon). Online,
-away and offline, and the game being played, are bridged from Xbox for the other player of each 1:1 room,
+away and offline, and the game being played, are bridged from Xbox for the other players in your rooms,
 if the homeserver has presence enabled (`presence_interval_seconds`).
 
 ## Terms of use

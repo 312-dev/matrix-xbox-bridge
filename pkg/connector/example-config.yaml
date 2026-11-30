@@ -32,7 +32,7 @@ max_chat_age_days: 0
 sends_per_minute: 30
 # Bridge notices from the Xbox system sender (Game Pass announcements etc).
 bridge_system_messages: false
-# How often to ask Xbox whether the people in your 1:1 rooms are online. Their
+# How often to ask Xbox whether the people in your rooms are online. Their
 # Matrix users show it as presence, which the homeserver must have enabled.
 # Values below 60 are raised to 60. 0 turns presence off.
 presence_interval_seconds: 60

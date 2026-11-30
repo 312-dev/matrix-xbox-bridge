@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"testing"
 
 	"maunium.net/go/mautrix"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
 	"github.com/312-dev/matrix-xbox-bridge/pkg/xbl"
@@ -101,4 +104,22 @@ func TestPresenceTitle(t *testing.T) {
 	r.xbox = map[string]xbl.Presence{"a": {State: xbl.PresenceOnline}}
 	r.poll(ctx)
 	r.expect(t, "left the game", map[string]mautrix.ReqPresence{"a": {Presence: event.PresenceOnline}})
+}
+
+func TestPlayersIn(t *testing.T) {
+	portal := func(login, other string, participants ...string) *database.Portal {
+		return &database.Portal{
+			PortalKey:   networkid.PortalKey{Receiver: networkid.UserLoginID(login)},
+			OtherUserID: networkid.UserID(other),
+			Metadata:    &PortalMetadata{Participants: participants},
+		}
+	}
+	got := playersIn([]*database.Portal{
+		portal("1", "2", "1", "2"),
+		portal("1", "", "1", "2", "3", xbl.SystemXUID),
+		portal("9", "4", "5"),
+	}, "1", "1")
+	if want := []string{"2", "3"}; !slices.Equal(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
 }
