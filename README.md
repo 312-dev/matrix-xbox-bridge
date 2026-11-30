@@ -16,7 +16,9 @@ as a safety net.
 Works for text, links, images and voice-message transcripts in both
 directions of 1:1 and group chats. Not supported by the Xbox side: edits,
 reactions, replies, typing indicators, creating groups. Read receipts are
-bridged both ways (Matrix read markers set the Xbox read horizon).
+bridged both ways (Matrix read markers set the Xbox read horizon). Online,
+away and offline are bridged from Xbox for the other player of each 1:1 room,
+if the homeserver has presence enabled (`presence_interval_seconds`).
 
 ## Terms of use
 
@@ -28,7 +30,8 @@ terms by design, and the defaults reflect that:
   originates, schedules or fans out messages, and outbound sends are rate
   limited (`sends_per_minute`).
 - Inbound delivery is push (websocket); the poll fallback defaults to five
-  minutes and refuses to go below one.
+  minutes and refuses to go below one. Presence is polled in one batch
+  request, at most once a minute.
 - It stores only what rendering needs (gamertags, avatars, the messages in
   rooms you are part of) and drops the credentials on logout.
 - Send failures caused by blocks or privacy settings are surfaced as a

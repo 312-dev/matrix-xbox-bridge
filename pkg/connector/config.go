@@ -48,6 +48,8 @@ type Config struct {
 	SendsPerMinute       int         `yaml:"sends_per_minute"`
 	BridgeSystemMessages bool        `yaml:"bridge_system_messages"`
 
+	PresenceIntervalSeconds int `yaml:"presence_interval_seconds"`
+
 	displaynameTemplate *template.Template `yaml:"-"`
 }
 
@@ -102,6 +104,7 @@ func upgradeConfig(helper up.Helper) {
 	helper.Copy(up.Int, "max_chat_age_days")
 	helper.Copy(up.Int, "sends_per_minute")
 	helper.Copy(up.Bool, "bridge_system_messages")
+	helper.Copy(up.Int, "presence_interval_seconds")
 }
 
 func (xc *XboxConnector) GetConfig() (string, any, up.Upgrader) {

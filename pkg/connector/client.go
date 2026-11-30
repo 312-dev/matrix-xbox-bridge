@@ -122,6 +122,7 @@ func (xc *XboxClient) Connect(ctx context.Context) {
 
 	go xc.runSyncLoop(runCtx)
 	go xc.runRealtime(runCtx)
+	go xc.runPresence(runCtx)
 }
 
 func (xc *XboxClient) reportError(err error) {
