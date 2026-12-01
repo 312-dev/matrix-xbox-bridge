@@ -4,7 +4,8 @@ A Matrix puppeting bridge for Xbox Live messages, built on
 [mautrix-go bridgev2](https://github.com/mautrix/go). Your Xbox inbox shows
 up as Matrix rooms: 1:1 conversations as DMs with a ghost user per player,
 group chats as group rooms, with backfill, read receipts, image attachments,
-message deletion and gamertag lookup (`start-chat <gamertag>`).
+message deletion, gamertag lookup (`start-chat <gamertag>`), and listing and
+searching your Xbox friends through the provisioning API.
 
 It talks to the same services the official Xbox app uses:
 `xblmessaging.xboxlive.com` for the inbox and sends, and the
@@ -33,7 +34,7 @@ terms by design, and the defaults reflect that:
   minutes and refuses to go below one. Presence is polled in one batch
   request, at most once a minute.
 - It stores only what rendering needs (gamertags, avatars, the messages in
-  rooms you are part of) and drops the credentials on logout.
+  rooms you are part of, and a ghost for each friend a client lists) and drops the credentials on logout.
 - Send failures caused by blocks or privacy settings are surfaced as a
   notice in the room, never retried.
 

@@ -1,5 +1,9 @@
 # Unreleased
 
+* Xbox friends can be listed and searched through the
+  provisioning API, and a chat started with one who has never messaged you.
+* The personal filtering space is named after the network only, without the
+  gamertag. A space that already exists keeps its name.
 * Online, away and offline status of the other players in your rooms, as Matrix
   presence with the game they are in as its status message (`presence_interval_seconds`, 0 to turn off).
 

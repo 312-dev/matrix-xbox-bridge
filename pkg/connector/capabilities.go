@@ -28,6 +28,14 @@ import (
 var generalCaps = &bridgev2.NetworkGeneralCapabilities{
 	DisappearingMessages: false,
 	AggressiveUpdateInfo: false,
+	Provisioning: bridgev2.ProvisioningCapabilities{
+		ResolveIdentifier: bridgev2.ResolveIdentifierCapabilities{
+			CreateDM:       true,
+			LookupUsername: true,
+			ContactList:    true,
+			Search:         true,
+		},
+	},
 }
 
 func (xc *XboxConnector) GetCapabilities() *bridgev2.NetworkGeneralCapabilities {
